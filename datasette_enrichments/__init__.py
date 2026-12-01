@@ -5,6 +5,7 @@ from datasette import hookimpl
 from datasette.permissions import Action, PermissionSQL
 from datasette.resources import DatabaseResource
 from datasette.utils import async_call_with_supported_arguments, tilde_encode, sqlite3
+from datasette.views.base import DatasetteError
 from datasette_secrets import Secret, get_secret
 import json
 import secrets
@@ -349,7 +350,15 @@ class Enrichment(ABC):
         config: dict,
         actor_id: str = None,
     ) -> int:
-        # Enqueue a job
+        # Page controls must not restrict the selection or override the worker's cursor.
+        filters = [
+            (key, value)
+            for key, value in urllib.parse.parse_qsl(
+                filter_querystring, keep_blank_values=True
+            )
+            if key not in ("_count", "_next", "_size")
+        ]
+        filter_querystring = urllib.parse.urlencode(filters)
         qs = filter_querystring
         if qs:
             qs += "&"
@@ -364,6 +373,15 @@ class Enrichment(ABC):
             row_count = filtered_data["count"]
         else:
             row_count = filtered_data["filtered_table_rows_count"]
+        if filtered_data.get("count_truncated") or row_count is None:
+            response = await datasette.client.post(
+                table_path + "/-/count", params=filters, skip_permission_checks=True
+            )
+            if response.status_code != 200:
+                raise DatasetteError(
+                    response.json()["error"], status=response.status_code
+                )
+            row_count = response.json()["count"]
 
         await ensure_tables(db)
 

@@ -130,7 +130,7 @@ async def enrichment_view(datasette, request):
 
     query_string = request.query_string
     # Parse query string
-    bits = urllib.parse.parse_qsl(query_string)
+    bits = urllib.parse.parse_qsl(query_string, keep_blank_values=True)
     # Remove _sort
     bits = [bit for bit in bits if bit[0] != "_sort"]
     # Add extras
@@ -198,7 +198,7 @@ async def enrichment_picker(datasette, request):
 
     query_string = request.query_string
     # Parse query string
-    bits = urllib.parse.parse_qsl(query_string)
+    bits = urllib.parse.parse_qsl(query_string, keep_blank_values=True)
     # Remove _sort
     bits = [bit for bit in bits if bit[0] != "_sort"]
     # Add extras
@@ -314,15 +314,12 @@ async def enrich_data_post(datasette, request, enrichment, filtered_data):
     )
 
     # Set message and redirect to table
-    datasette.add_message(
-        request,
-        "Enrichment started: {} for {} row{}".format(
-            enrichment.name,
-            filtered_data["count"],
-            "s" if filtered_data["count"] != 1 else "",
-        ),
-        datasette.INFO,
-    )
+    message = f"Enrichment started: {enrichment.name}"
+    count = filtered_data["count"]
+    if count is not None:
+        qualifier = "at least " if filtered_data.get("count_truncated") else ""
+        message += f" for {qualifier}{count} row{'s' if count != 1 else ''}"
+    datasette.add_message(request, message, datasette.INFO)
     return Response.redirect(
         datasette.urls.table(db.name, table) + "?_enrichment_job={}".format(job_id)
     )

@@ -291,6 +291,88 @@ async def test_enrichment_with_no_config_form(datasette):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("suffix", ["", "/uppercasedemo"])
+async def test_capped_count_preview(datasette, suffix):
+    datasette.get_database("data").count_limit = 2
+    cookies = {"ds_actor": datasette.sign({"a": {"id": "root"}}, "actor")}
+    path = "/-/enrich/data/has_50_rows" + suffix
+    capped = await datasette.client.get(path + "?id__lte=7", cookies=cookies)
+    assert capped.status_code == 200
+    assert "At least 3 rows selected" in capped.text
+    exact = await datasette.client.get(path + "?id=1", cookies=cookies)
+    assert exact.status_code == 200
+    assert "<p>1 row selected" in exact.text
+    empty = await datasette.client.get(path + "?name__exact=", cookies=cookies)
+    assert empty.status_code == 200
+    assert "<p>0 rows selected" in empty.text
+    unknown = await datasette.client.get(path + "?_nocount=1", cookies=cookies)
+    assert unknown.status_code == 200
+    assert "<p>Rows selected" in unknown.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("page", ["", "&_next=4&_count=before&_size=2"])
+async def test_capped_count_job(datasette, page):
+    db = datasette.get_database("data")
+    db.count_limit = 2
+    cookies = {"ds_actor": datasette.sign({"a": {"id": "root"}}, "actor")}
+    response = await datasette.client.post(
+        "/-/enrich/data/has_50_rows/hashrows?id__gte=2&id__lte=8" + page,
+        cookies=cookies,
+    )
+    assert response.status_code == 302
+    job_id = response.headers["location"].split("=")[-1]
+    await wait_for_job(datasette, job_id, "data", timeout=2)
+    counts = datasette._test_db.execute(
+        "select row_count, done_count from _enrichment_jobs where id = ?", (job_id,)
+    ).fetchone()
+    assert counts == (7, 7)
+    changed = datasette._test_db.execute(
+        "select id from has_50_rows where sha_256 is not null order by id"
+    )
+    assert [row[0] for row in changed] == list(range(2, 9))
+    landing = await datasette.client.get(
+        response.headers["location"], cookies={**cookies, **response.cookies}
+    )
+    assert (
+        "Enrichment started: Calculate a hash for each row for at least 3 rows"
+        in landing.text
+    )
+    progress = await datasette.client.get(
+        f"/-/enrichment-jobs/data/{job_id}", cookies=cookies
+    )
+    assert progress.json()["total"] == 7
+
+
+@pytest.mark.asyncio
+async def test_failed_count_does_not_start_job(datasette, monkeypatch):
+    from datasette.database import QueryInterrupted
+    from datasette_enrichments import ensure_tables
+
+    db = datasette.get_database("data")
+    db.count_limit = 2
+    await ensure_tables(db)
+    execute = db.execute
+
+    async def interrupt_exact_count(sql, *args, **kwargs):
+        query = sql.lower()
+        if query.startswith("select count(*) from ") and "limit" not in query:
+            raise QueryInterrupted("interrupted", sql, {})
+        return await execute(sql, *args, **kwargs)
+
+    monkeypatch.setattr(db, "execute", interrupt_exact_count)
+    cookies = {"ds_actor": datasette.sign({"a": {"id": "root"}}, "actor")}
+    response = await datasette.client.post(
+        "/-/enrich/data/has_50_rows/uppercasedemo?id__lt=8",
+        cookies=cookies,
+        data={"columns": "name"},
+    )
+    assert response.status_code == 400
+    assert "Count query timed out" in response.text
+    assert datasette._test_db.execute("select id from _enrichment_jobs").fetchall() == []
+
+
+@pytest.mark.asyncio
 async def test_enrichment_with_errors(datasette):
     cookies = {"ds_actor": datasette.sign({"a": {"id": "root"}}, "actor")}
     response1 = await datasette.client.get(
