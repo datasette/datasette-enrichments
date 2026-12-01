@@ -1,0 +1,8 @@
+<p>
+{%- if filtered_data.count is none -%}
+Rows selected
+{%- else -%}
+{% if filtered_data.count_truncated %}At least {% endif -%}
+{{ "{:,}".format(filtered_data.count) }} {{ "row" if filtered_data.count == 1 else "rows" }} selected
+{%- endif %}
+{{ filtered_data.human_description_en }}</p>

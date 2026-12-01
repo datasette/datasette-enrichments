@@ -21,8 +21,7 @@
 
 <h1>Enrich data in {{ table }}</h1>
 
-<p>{{ "{:,}".format(filtered_data.count) }} row{% if filtered_data.count != 1 %}s{% endif %} selected
-{{ filtered_data.human_description_en }}</p>
+{% include "enrichment_selected_rows.html" %}
 
 {% if not enrichments_and_paths %}
 
