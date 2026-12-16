@@ -463,15 +463,13 @@ class Enrichment(ABC):
                         (done, job_id),
                     )
 
-            # Set state to running
-            await db.execute_write(
-                """
-                update _enrichment_jobs
-                set status = 'running'
-                where id = ?
-                """,
-                (job["id"],),
-            )
+            # A resumed job is already running. Don't undo a cancellation
+            # that arrived while the worker was loading its activity.
+            if job["status"] in ("pending", "paused"):
+                await db.execute_write(
+                    "update _enrichment_jobs set status = 'running' where id = ? and status = ?",
+                    (job_id, job["status"]),
+                )
             while True:
                 # Check something else hasn't set the state to paused or cancelled
                 job_row = (
