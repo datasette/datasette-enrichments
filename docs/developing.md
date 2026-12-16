@@ -250,9 +250,11 @@ The browser displays up to 10 output rows, 12 columns and 500 characters per cel
 
 ### Documenting an enrichment for Datasette Agent
 
-The optional `register_agent_tools` hook provides `enrichment_docs` and `suggest_enrichment` when [datasette-agent](https://github.com/datasette/datasette-agent) is installed. With no arguments, `enrichment_docs()` returns a guide and the installed enrichments’ names, slugs, descriptions and optional `agent_docs`. It skips form construction. Passing just a `slug` limits the catalog to one enrichment.
+The optional `register_agent_tools` hook provides `enrichment_docs`, `enrichment_options` and `suggest_enrichment` when [datasette-agent](https://github.com/datasette/datasette-agent) is installed.
 
-When given a database and table, both tools use the form returned by `get_config_form()` with the current actor and `post_vars=None`. Keep that code read-only. Supply labels, descriptions, defaults and choices on your WTForms fields so Agent can discover them for the selected table.
+`enrichment_docs()` takes no arguments and returns a guide and the installed enrichments’ names, slugs, descriptions and optional `agent_docs`. It skips form construction.
+
+`enrichment_options(database, table, slug=None)` returns the fields for one enrichment or all available enrichments on that table. It and `suggest_enrichment` use the form returned by `get_config_form()` with the current actor and `post_vars=None`. Keep that code read-only. Supply labels, descriptions, defaults and choices on your WTForms fields so Agent can discover them for the selected table.
 
 Add an `agent_docs` string to your `Enrichment` subclass for details the form alone cannot convey, such as the syntax of a mapping or a relationship between fields.
 
@@ -263,7 +265,7 @@ Add an `agent_docs` string to your `Enrichment` subclass for details the form al
     )
 ```
 
-Agent retrieves this text only when it calls `enrichment_docs`. The suggestion tool takes `options` keyed by field name and optional `filters` keyed by Datasette column filter. Multi-selects use arrays and checkboxes use booleans. Password, hidden and secret fields are omitted. Keep credentials out of descriptions, defaults and examples.
+Agent receives this text through `enrichment_docs` and `enrichment_options`. The suggestion tool takes `options` keyed by field name and optional `filters` keyed by Datasette column filter. Multi-selects use arrays and checkboxes use booleans. Password, hidden and secret fields are omitted. Keep credentials out of descriptions, defaults and examples.
 
 Suggestions check field names and choices. Form validation and job initialization happen when the user submits the form.
 

@@ -20,7 +20,7 @@ pytestmark = pytest.mark.asyncio
 ROOT = {"id": "root"}
 
 
-async def call(ds, name, *, actor=ROOT, database="data", table="t", **arguments):
+async def call(ds, name, *, actor=ROOT, **arguments):
     tools = {tool.name: tool for tool in await get_agent_tools(ds)}
 
     # Check the entire test database for changes to rows, columns or job tables.
@@ -29,10 +29,9 @@ async def call(ds, name, *, actor=ROOT, database="data", table="t", **arguments)
 
     db = ds.get_database("data")
     before = await db.execute_fn(dump)
-    if database is not None:
-        arguments["database"] = database
-    if table is not None:
-        arguments["table"] = table
+    if name != "enrichment_docs":
+        arguments.setdefault("database", "data")
+        arguments.setdefault("table", "t")
     result = await tools[name].fn(datasette=ds, actor=actor, **arguments)
     assert await db.execute_fn(dump) == before
     assert not hasattr(ds, "_initialize_called_with")
@@ -41,10 +40,20 @@ async def call(ds, name, *, actor=ROOT, database="data", table="t", **arguments)
 
 async def test_tool_descriptions_keep_plugin_details_out_of_initial_context(datasette):
     tools = {tool.name: tool for tool in await get_agent_tools(datasette)}
-    assert not tools["enrichment_docs"].input_schema.get("required")
-    for name in ("enrichment_docs", "suggest_enrichment"):
+    docs = tools["enrichment_docs"].input_schema
+    assert docs["properties"] == {}
+    assert not docs.get("required")
+    assert docs["additionalProperties"] is False
+    options = tools["enrichment_options"].input_schema
+    assert set(options["properties"]) == {"database", "table", "slug"}
+    assert set(options["required"]) == {"database", "table"}
+    assert set(tools["suggest_enrichment"].input_schema["required"]) == {
+        "database",
+        "table",
+        "slug",
+    }
+    for name in ("enrichment_docs", "enrichment_options", "suggest_enrichment"):
         tool = tools[name]
-        assert {"database", "table", "slug"} <= tool.input_schema["properties"].keys()
         initial = tool.description + json.dumps(tool.input_schema)
         assert "uppercasedemo" not in initial
         assert "Convert selected columns to uppercase" not in initial
@@ -57,9 +66,9 @@ async def test_docs_without_arguments_teach_the_workflow(datasette, monkeypatch)
         pytest.fail("General documentation should not build table-specific forms")
 
     monkeypatch.setattr(Lookup, "get_config_form", unexpected_form)
-    docs = await call(datasette, "enrichment_docs", database=None, table=None)
+    docs = await call(datasette, "enrichment_docs")
     assert docs["ok"] is True
-    for term in ("suggest_enrichment", "filters", "options"):
+    for term in ("enrichment_options", "suggest_enrichment", "filters", "options"):
         assert term in docs["guide"]
     assert "columns" not in docs
     by_slug = {item["slug"]: item for item in docs["enrichments"]}
@@ -72,22 +81,12 @@ async def test_docs_without_arguments_teach_the_workflow(datasette, monkeypatch)
     assert by_slug["lookup"]["instructions"] == Lookup.agent_docs
     for item in docs["enrichments"]:
         assert not {"fields", "lookup_targets", "columns"}.intersection(item)
-    lookup = await call(
-        datasette, "enrichment_docs", database=None, table=None, slug="lookup"
-    )
-    assert lookup["enrichments"] == [by_slug["lookup"]]
 
 
-@pytest.mark.parametrize("database,table", [("data", None), (None, "t")])
-async def test_docs_require_a_complete_target(datasette, database, table):
-    docs = await call(datasette, "enrichment_docs", database=database, table=table)
-    assert docs["ok"] is False and docs["error"]
-    assert "enrichments" not in docs
-
-
-async def test_docs_describe_installed_enrichments_and_their_forms(datasette):
-    result = await call(datasette, "enrichment_docs")
+async def test_options_describe_installed_enrichments_and_their_forms(datasette):
+    result = await call(datasette, "enrichment_options")
     assert result["ok"] is True
+    assert "guide" not in result
     assert result["columns"] == ["id", "s"]
     by_slug = {item["slug"]: item for item in result["enrichments"]}
     assert set(result["slugs"]) == by_slug.keys()
@@ -107,14 +106,14 @@ async def test_docs_describe_installed_enrichments_and_their_forms(datasette):
 
 
 @pytest.mark.parametrize("slug", ["", "  \t "])
-async def test_blank_docs_slug_is_equivalent_to_omitting_it(datasette, slug):
-    docs = await call(datasette, "enrichment_docs")
+async def test_blank_options_slug_is_equivalent_to_omitting_it(datasette, slug):
+    docs = await call(datasette, "enrichment_options")
     assert docs["ok"] is True
-    assert await call(datasette, "enrichment_docs", slug=slug) == docs
+    assert await call(datasette, "enrichment_options", slug=slug) == docs
 
 
-async def test_docs_for_one_enrichment_use_the_actual_table_and_actor(datasette):
-    result = await call(datasette, "enrichment_docs", slug="lookup")
+async def test_options_for_one_enrichment_use_the_actual_table_and_actor(datasette):
+    result = await call(datasette, "enrichment_options", slug="lookup")
     assert result["ok"] is True
     (lookup,) = result["enrichments"]
     assert lookup["slug"] == "lookup"
@@ -189,9 +188,9 @@ async def test_suggestion_without_a_form_skips_initialize(datasette):
     assert result["path"] == "/data/t#enrich/hashrows"
 
 
-async def test_secret_is_not_part_of_docs_or_suggestion(datasette, monkeypatch):
+async def test_secret_is_not_part_of_options_or_suggestion(datasette, monkeypatch):
     monkeypatch.delenv("DATASETTE_SECRETS_STRING_SECRET", raising=False)
-    docs = await call(datasette, "enrichment_docs", slug="secretreplace")
+    docs = await call(datasette, "enrichment_options", slug="secretreplace")
     assert docs["ok"] is True
     assert set(docs["enrichments"][0]["fields"]) == {"column", "string"}
     result = await call(
@@ -205,6 +204,7 @@ async def test_secret_is_not_part_of_docs_or_suggestion(datasette, monkeypatch):
         },
     )
     assert result["ok"] is False and result["error"]
+    assert "enrichment_options" in result["error"]
     assert "private-value" not in json.dumps(result)
     assert not hasattr(datasette, "_enrichments_stashed_secrets")
 
@@ -233,7 +233,7 @@ async def test_custom_form_fields_and_password_with_an_arbitrary_name(datasette)
     plugin = Plugin()
     pm.register(plugin)
     try:
-        docs = await call(datasette, "enrichment_docs", slug="custom")
+        docs = await call(datasette, "enrichment_options", slug="custom")
         assert docs["ok"] is True
         fields = docs["enrichments"][0]["fields"]
         assert set(fields) == {"mapping", "overwrite"}
@@ -263,20 +263,20 @@ async def test_custom_form_fields_and_password_with_an_arbitrary_name(datasette)
         pm.unregister(plugin)
 
 
-@pytest.mark.parametrize("name", ["enrichment_docs", "suggest_enrichment"])
+@pytest.mark.parametrize("name", ["enrichment_options", "suggest_enrichment"])
 async def test_unknown_slug_respects_permissions(datasette, name, monkeypatch):
     async def forbidden(self):
         raise Forbidden("Unavailable on this table")
 
     monkeypatch.setattr(Lookup, "get_config_form", forbidden)
-    docs = await call(datasette, "enrichment_docs")
+    docs = await call(datasette, "enrichment_options")
     available = {item["slug"] for item in docs["enrichments"]}
     assert "uppercasedemo" in available and "lookup" not in available
     denied = await call(datasette, name, actor=None, slug="does-not-exist")
     assert denied["ok"] is False and denied["error"]
     assert not {"slugs", "columns", "path"}.intersection(denied)
     missing = await call(datasette, name, slug="does-not-exist")
-    assert missing["ok"] is False and missing["error"]
+    assert missing["ok"] is False and "enrichment_options" in missing["error"]
     assert isinstance(missing["slugs"], list)
     assert set(missing["slugs"]) == available
 
@@ -295,20 +295,16 @@ async def test_tools_require_both_enrichment_and_table_access(datasette):
     )
     await ds.invoke_startup()
     try:
-        general = await call(
-            ds, "enrichment_docs", actor=editor, database=None, table=None
-        )
+        general = await call(ds, "enrichment_docs", actor=editor)
         assert general["ok"] is True
         for actor_id in ("blocked", "reader"):
-            denied = await call(
-                ds, "enrichment_docs", actor={"id": actor_id}, database=None, table=None
-            )
+            denied = await call(ds, "enrichment_docs", actor={"id": actor_id})
             assert denied["ok"] is False
             assert not {"guide", "slugs", "enrichments"}.intersection(denied)
-        docs = await call(ds, "enrichment_docs", actor=editor, slug="lookup")
+        docs = await call(ds, "enrichment_options", actor=editor, slug="lookup")
         assert docs["ok"] is True
         assert "has_50_rows" not in json.dumps(docs)
-        for name in ("enrichment_docs", "suggest_enrichment"):
+        for name in ("enrichment_options", "suggest_enrichment"):
             private = await call(
                 ds, name, actor=editor, table="has_50_rows", slug="hashrows"
             )

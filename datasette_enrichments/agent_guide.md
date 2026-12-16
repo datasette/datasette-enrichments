@@ -3,13 +3,13 @@
 An enrichment is a background job that processes selected rows in batches. Use one when the user wants to save a transformation, fill in missing values or build a related table. If the user only wants to see an answer, a query may be enough.
 
 1. Pick an installed enrichment from the catalog below. If the user wants ideas, explain which columns each suggestion would use and what would change. Check the table schema or a small sample when you need to understand the data.
-2. Call `enrichment_docs` with `database`, `table` and the chosen `slug` to get the actual form fields, defaults, allowed values and plugin instructions. Omit `slug` to compare all forms on that table. If the result is truncated, request one slug at a time.
+2. Call `enrichment_options` with `database`, `table` and the chosen `slug` to get the actual form fields, defaults, allowed values and plugin instructions. Omit `slug` to compare all forms on that table. If the result is truncated, request one slug at a time.
 3. Call `suggest_enrichment` with that target and slug. Use `filters` to select rows and `options` to configure the form. All matching rows are included across every page. Omitting filters selects the whole table. Keep any filters the user asked for.
 4. Explain the row count and what will be written. Prefer a new output column unless the user wants to change existing values. Flag external requests or possible charges when relevant. Links contain their options, so leave credentials and sensitive values for the user to enter in Datasette.
 
 ## Example
 
-Suppose the user wants to link orders to countries for quantities of two or more. After checking the fields and the target columns in `lookup_targets`, call `suggest_enrichment` with these arguments.
+Suppose the user wants to link orders to countries for quantities of two or more. Call `enrichment_options(database="shop", table="orders", slug="lookup")` to check the source column and the available columns for `countries` in `lookup_targets`. Then call `suggest_enrichment` with these arguments.
 
 ```json
 {

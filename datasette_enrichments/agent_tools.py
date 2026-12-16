@@ -22,16 +22,27 @@ def get_agent_tools():
     return [
         AgentTool(
             name="enrichment_docs",
-            description="Learn how to use enrichments. Call with no arguments for a guide and catalog, or with database and table for form fields. Optional slug selects one.",
+            description="Learn how enrichments work and which ones are installed.",
             input_schema={
                 "type": "object",
-                "properties": {**target, "slug": {"type": "string"}},
+                "properties": {},
+                "additionalProperties": False,
             },
             fn=enrichment_docs,
         ),
         AgentTool(
+            name="enrichment_options",
+            description="Get form fields, defaults and choices for a table. Omit slug for all enrichments.",
+            input_schema={
+                "type": "object",
+                "properties": {**target, "slug": {"type": "string"}},
+                "required": ["database", "table"],
+            },
+            fn=enrichment_options,
+        ),
+        AgentTool(
             name="suggest_enrichment",
-            description="Offer a prefilled enrichment for human review. See enrichment_docs first. Never runs a job. Omit secrets.",
+            description="Offer a prefilled enrichment for human review. See enrichment_options for fields. Never runs a job. Omit secrets.",
             input_schema={
                 "type": "object",
                 "properties": {
@@ -175,34 +186,38 @@ async def _describe_enrichments(datasette, actor, db, table, enrichments):
 
 async def _unknown_enrichment(datasette, actor, db, table, installed):
     # Use the same form permissions as discovery when suggesting alternatives.
-    if db is None:
-        slugs = list(installed)
-    else:
-        docs = await _describe_enrichments(
-            datasette, actor, db, table, installed.values()
-        )
-        slugs = [doc["slug"] for doc in docs if not doc.get("unavailable")]
+    docs = await _describe_enrichments(datasette, actor, db, table, installed.values())
     return json.dumps(
         {
             "ok": False,
-            "error": "Unknown enrichment. Retry enrichment_docs with one of the listed slugs or leave the slug blank for all.",
-            "slugs": slugs,
+            "error": "Unknown enrichment. Retry enrichment_options with one of the listed slugs or leave the slug blank for all.",
+            "slugs": [doc["slug"] for doc in docs if not doc.get("unavailable")],
         }
     )
 
 
-async def enrichment_docs(datasette, actor, database=None, table=None, slug=None):
-    if database in (None, "") and table in (None, ""):
-        if not await _can_discover(datasette, actor):
-            return _error("You need access to a writable table you can enrich.")
-        db = None
-    elif not database or not table:
-        return _error("Supply database and table together, or omit both for a guide.")
-    else:
-        try:
-            db = await _target(datasette, actor, database, table)
-        except SuggestionError as ex:
-            return _error(str(ex))
+async def enrichment_docs(datasette, actor):
+    if not await _can_discover(datasette, actor):
+        return _error("You need access to a writable table you can enrich.")
+    installed = await get_enrichments(datasette)
+    guide = files(__package__).joinpath("agent_guide.md").read_text(encoding="utf-8")
+    return json.dumps(
+        {
+            "ok": True,
+            "guide": guide,
+            "slugs": list(installed),
+            "enrichments": [_overview(enrichment) for enrichment in installed.values()],
+        },
+        separators=(",", ":"),
+        default=str,
+    )
+
+
+async def enrichment_options(datasette, actor, database, table, slug=None):
+    try:
+        db = await _target(datasette, actor, database, table)
+    except SuggestionError as ex:
+        return _error(str(ex))
     installed = await get_enrichments(datasette)
     # Some models supply an empty string for an omitted optional argument.
     if isinstance(slug, str):
@@ -213,27 +228,15 @@ async def enrichment_docs(datasette, actor, database=None, table=None, slug=None
         enrichments = [installed[slug]]
     else:
         return await _unknown_enrichment(datasette, actor, db, table, installed)
-    if db is None:
-        # General discovery needs no table data or third-party form construction.
-        docs = [_overview(enrichment) for enrichment in enrichments]
-        context = {
-            "guide": files(__package__)
-            .joinpath("agent_guide.md")
-            .read_text(encoding="utf-8")
-        }
-    else:
-        docs = await _describe_enrichments(datasette, actor, db, table, enrichments)
-        context = {
-            "columns": await db.table_columns(table),
-            "usage": "Call suggest_enrichment with a slug, options keyed by field name, and optional Datasette column filters. Use arrays for multi-selects and booleans for checkboxes. Unspecified options use the form defaults. Only the user can start a job.",
-        }
+    docs = await _describe_enrichments(datasette, actor, db, table, enrichments)
     return json.dumps(
         {
             "ok": True,
-            **context,
             # Agent may shorten long lists. Keep the full set of slugs discoverable.
             "slugs": [doc["slug"] for doc in docs],
+            "columns": await db.table_columns(table),
             "enrichments": docs,
+            "usage": "Call suggest_enrichment with the slug, options keyed by field name and optional Datasette column filters. Use choice values, arrays for multi-selects and booleans for checkboxes. Omitted options keep their defaults.",
         },
         separators=(",", ":"),
         default=str,
@@ -252,7 +255,7 @@ def _pairs(values, *, fields=None, columns=None):
         if fields is not None:
             if key not in fields:
                 raise SuggestionError(
-                    "Unknown or private field. Check enrichment_docs for editable options."
+                    "Unknown or private field. Check enrichment_options for editable options."
                 )
             field = fields[key]
             if field["type"] == "BooleanField":
@@ -285,7 +288,7 @@ def _pairs(values, *, fields=None, columns=None):
                 and str(item) not in {choice["value"] for choice in field["choices"]}
             ):
                 raise SuggestionError(
-                    f"Invalid choice for {key}. Check enrichment_docs."
+                    f"Invalid choice for {key}. Check enrichment_options."
                 )
             pairs.append((key, str(item)))
     return pairs
