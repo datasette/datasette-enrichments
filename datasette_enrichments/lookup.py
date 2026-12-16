@@ -83,6 +83,14 @@ class Lookup(Enrichment):
     slug = "lookup"
     description = "Match values against another table and fill in missing foreign keys."
 
+    agent_docs = (
+        "Set source_column, lookup_table, lookup_column and output_column. "
+        "Choose a lookup_column from that table's columns in lookup_targets. "
+        "A unique match fills an empty reference with the target primary key. "
+        "Pick an existing reference or a new column name. The job preserves "
+        "source values and logs missing and ambiguous matches as errors."
+    )
+
     async def get_config_form(self, datasette, db, table, request=None, post_vars=None):
         from .lookup_form import lookup_form
 

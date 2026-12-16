@@ -205,6 +205,7 @@ class Enrichment(ABC):
         ...
 
     description: str = ""  # Short description of this enrichment
+    agent_docs: str = ""  # Extra configuration guidance available on demand
     secret: Optional[Secret] = None
 
     def __init_subclass__(cls, **kwargs):
@@ -511,6 +512,14 @@ class Enrichment(ABC):
                     break
 
         loop.create_task(run_enrichment())
+
+
+@hookimpl
+def register_agent_tools(datasette):
+    # This hook is provided by datasette-agent when installed.
+    from .agent_tools import get_agent_tools
+
+    return get_agent_tools()
 
 
 @hookimpl

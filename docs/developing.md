@@ -171,6 +171,23 @@ The `get_config_form()` method can take the following optional named parameters:
 - `request` provides the current request, including its actor, for forms that need to check permissions.
 - `post_vars` provides the submitted form values as a `MultiParams` object on POST and is `None` on GET. Use it for asynchronous checks before constructing the form. The request body has already been read.
 
+### Documenting an enrichment for Datasette Agent
+
+The optional `register_agent_tools` hook provides `enrichment_docs` and `suggest_enrichment` when [datasette-agent](https://github.com/datasette/datasette-agent) is installed. Both use the form returned by `get_config_form()` with the current actor and `post_vars=None`. Keep that code read-only. Supply labels, descriptions, defaults and choices on your WTForms fields so Agent can discover them for the selected table.
+
+Add an `agent_docs` string to your `Enrichment` subclass for details the form alone cannot convey, such as the syntax of a mapping or a relationship between fields.
+
+```python
+    agent_docs = (
+        "Use {column_name} in template to interpolate a value from the row. "
+        "For example, use {first_name} {last_name} with output_column set to full_name."
+    )
+```
+
+Agent retrieves this text only when it calls `enrichment_docs`. The suggestion tool takes `options` keyed by field name and optional `filters` keyed by Datasette column filter. Multi-selects use arrays and checkboxes use booleans. Password, hidden and secret fields are omitted. Keep credentials out of descriptions, defaults and examples.
+
+Suggestions check field names and choices. Form validation and job initialization happen when the user submits the form.
+
 ### finalize()
 
 Your class can optionally implement a `finalize()` method. This will be called once at the end of each enrichment run.

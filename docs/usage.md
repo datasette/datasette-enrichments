@@ -41,6 +41,14 @@ Add `#enrich` to a table or row URL to open the picker, or `#enrich/SLUG` to ope
 
 The `?country=US` filter selects rows in the table. The options after `#enrich/uppercase?` fill in the form. Repeat a field name to select multiple values.
 
+## Asking Datasette Agent for a suggestion
+
+If you also have [datasette-agent](https://github.com/datasette/datasette-agent) installed, you can ask it to prepare an enrichment. For example, try “On shop.orders, match country to countries.name and fill country_id for orders where qty is at least 2. Show me the form.”
+
+Agent can call `enrichment_docs` to discover the installed enrichments, their instructions and the choices available for your table. It can request just one enrichment by its slug. These details are loaded only when the tool is called.
+
+The `suggest_enrichment` tool returns a **Review** link with your filters and form settings. Check the selected rows and settings in the dialog, enter any required secrets there, then click **Enrich data** to start the job. Both tools use your Datasette permissions. Neither starts a job.
+
 (usage-jobs)=
 ## Managing enrichment jobs
 

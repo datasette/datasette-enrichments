@@ -1,0 +1,335 @@
+"""Optional Datasette Agent tools. Suggestions are links, never job submissions."""
+
+import json
+import re
+from urllib.parse import urlencode
+
+from datasette import Forbidden
+from datasette.resources import DatabaseResource, TableResource
+from datasette.utils import async_call_with_supported_arguments, tilde_encode
+from datasette.utils.asgi import Request
+from datasette_agent.tools import AgentTool
+from markupsafe import Markup
+
+from . import get_enrichments
+
+
+def get_agent_tools():
+    # Keep the schemas independent of the installed plugins and table schema.
+    target = {"database": {"type": "string"}, "table": {"type": "string"}}
+    return [
+        AgentTool(
+            name="enrichment_docs",
+            description="Get enrichment documentation for a table. Omit slug or leave it blank for all, or request one slug.",
+            input_schema={
+                "type": "object",
+                "properties": {**target, "slug": {"type": "string"}},
+                "required": ["database", "table"],
+            },
+            fn=enrichment_docs,
+        ),
+        AgentTool(
+            name="suggest_enrichment",
+            description="Offer a prefilled enrichment for human review. See enrichment_docs first. Never runs a job. Omit secrets.",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    **target,
+                    "slug": {"type": "string"},
+                    "options": {"type": "object"},
+                    "filters": {
+                        "type": "object",
+                        "description": "Datasette column filters",
+                    },
+                },
+                "required": ["database", "table", "slug"],
+            },
+            fn=suggest_enrichment,
+        ),
+    ]
+
+
+class SuggestionError(Exception):
+    pass
+
+
+def _error(message):
+    return json.dumps({"ok": False, "error": message})
+
+
+async def _target(datasette, actor, database, table):
+    if not isinstance(database, str) or not isinstance(table, str):
+        raise SuggestionError("Supply a database and table name.")
+    db = datasette.databases.get(database)
+    if (
+        db is None
+        or database == "_internal"
+        or not await datasette.allowed(
+            action="enrichments", actor=actor, resource=DatabaseResource(database)
+        )
+        or not await datasette.allowed(
+            action="view-database", actor=actor, resource=DatabaseResource(database)
+        )
+        or not await datasette.allowed(
+            action="view-table", actor=actor, resource=TableResource(database, table)
+        )
+        or not db.is_mutable
+        or not await db.table_exists(table)
+    ):
+        raise SuggestionError("Choose a writable table you can view and enrich.")
+    return db
+
+
+def _editable(field):
+    attrs = field.render_kw or {}
+    # Mirror the dialog's exclusion of controls that cannot be shared by URL.
+    excluded = {"hidden", "password", "file", "button", "submit", "reset", "image"}
+    return not (
+        getattr(field.widget, "input_type", "") in excluded
+        or str(attrs.get("type", "")).lower() in excluded
+        or attrs.get("disabled")
+        or re.search(
+            r"password|secret|api[_-]?key|token|credential", field.name, re.IGNORECASE
+        )
+    )
+
+
+def _field_doc(field):
+    attrs = field.render_kw or {}
+    doc = {"label": str(field.label.text), "type": field.type}
+    if field.description:
+        doc["help"] = Markup(str(field.description)).striptags()
+    if attrs.get("placeholder"):
+        doc["placeholder"] = attrs["placeholder"]
+    if field.flags.required:
+        doc["required"] = True
+    if field.data is not None:
+        doc["default"] = field.data
+    if getattr(field, "choices", None) is not None:
+        doc["choices"] = [
+            {"value": str(value), "label": str(label)}
+            for value, label, *_ in field.iter_choices()
+        ]
+    if (
+        getattr(field.widget, "multiple", False)
+        or getattr(getattr(field, "option_widget", None), "input_type", "")
+        == "checkbox"
+    ):
+        doc["multiple"] = True
+    return doc
+
+
+async def _describe(datasette, actor, db, table, enrichment):
+    # Fetch the same table-dependent form as the picker. Do not run form
+    # validators or the job hooks. Validators may run code or stash a secret.
+    path = datasette.urls.path(
+        f"/-/enrich/{db.name}/{tilde_encode(table)}/{enrichment.slug}"
+    )
+    request = Request.fake(
+        path,
+        url_vars={
+            "database": db.name,
+            "table": tilde_encode(table),
+            "enrichment": enrichment.slug,
+        },
+    )
+    request.scope["actor"] = actor
+    form_class = await async_call_with_supported_arguments(
+        enrichment.get_config_form,
+        datasette=datasette,
+        db=db,
+        table=table,
+        request=request,
+        post_vars=None,
+    )
+    form = form_class() if form_class else ()
+    fields = {field.name: _field_doc(field) for field in form if _editable(field)}
+    doc = {
+        "slug": enrichment.slug,
+        "name": enrichment.name,
+        "description": Markup(str(enrichment.description)).striptags(),
+        "fields": fields,
+    }
+    if enrichment.agent_docs:
+        doc["instructions"] = enrichment.agent_docs
+    if getattr(form, "lookup_targets", None) is not None:
+        doc["lookup_targets"] = form.lookup_targets
+    if enrichment.secret or any(not _editable(field) for field in form):
+        doc["manual_fields"] = (
+            "Private or non-editable fields are omitted. Complete any credentials in Datasette."
+        )
+    return doc
+
+
+async def _describe_enrichments(datasette, actor, db, table, enrichments):
+    docs = []
+    for enrichment in enrichments:
+        try:
+            docs.append(await _describe(datasette, actor, db, table, enrichment))
+        except Forbidden:
+            continue
+        except Exception:  # noqa: BLE001
+            # One unavailable third-party form should not hide the others or
+            # expose configuration details through an exception.
+            docs.append(
+                {"slug": enrichment.slug, "name": enrichment.name, "unavailable": True}
+            )
+    return docs
+
+
+async def _unknown_enrichment(datasette, actor, db, table, installed):
+    # Use the same form permissions as discovery when suggesting alternatives.
+    docs = await _describe_enrichments(datasette, actor, db, table, installed.values())
+    return json.dumps(
+        {
+            "ok": False,
+            "error": "Unknown enrichment. Retry enrichment_docs with one of the listed slugs or leave the slug blank for all.",
+            "slugs": [doc["slug"] for doc in docs if not doc.get("unavailable")],
+        }
+    )
+
+
+async def enrichment_docs(datasette, actor, database, table, slug=None):
+    try:
+        db = await _target(datasette, actor, database, table)
+    except SuggestionError as ex:
+        return _error(str(ex))
+    installed = await get_enrichments(datasette)
+    # Some models supply an empty string for an omitted optional argument.
+    if isinstance(slug, str):
+        slug = slug.strip() or None
+    if slug is None:
+        enrichments = installed.values()
+    elif isinstance(slug, str) and slug in installed:
+        enrichments = [installed[slug]]
+    else:
+        return await _unknown_enrichment(datasette, actor, db, table, installed)
+    docs = await _describe_enrichments(datasette, actor, db, table, enrichments)
+    return json.dumps(
+        {
+            "ok": True,
+            # Agent may shorten long lists. Keep the full set of slugs discoverable.
+            "slugs": [doc["slug"] for doc in docs],
+            "columns": await db.table_columns(table),
+            "enrichments": docs,
+            "usage": "Call suggest_enrichment with a slug, options keyed by field name, and optional Datasette column filters. Use arrays for multi-selects and booleans for checkboxes. Unspecified options use the form defaults. Only the user can start a job.",
+        },
+        separators=(",", ":"),
+        default=str,
+    )
+
+
+def _pairs(values, *, fields=None, columns=None):
+    if values is None:
+        return []
+    if not isinstance(values, dict):
+        raise SuggestionError("Use objects for options and filters.")
+    pairs = []
+    for key, value in values.items():
+        if not isinstance(key, str):
+            raise SuggestionError("Use string keys.")
+        if fields is not None:
+            if key not in fields:
+                raise SuggestionError(
+                    "Unknown or private field. Check enrichment_docs for editable options."
+                )
+            field = fields[key]
+            if field["type"] == "BooleanField":
+                if not isinstance(value, bool):
+                    raise SuggestionError(f"Use true or false for {key}.")
+                value = "y" if value else ""
+            if isinstance(value, list) and not field.get("multiple"):
+                raise SuggestionError(f"Supply a single value for {key}.")
+            if isinstance(value, dict) and field["type"] == "TextAreaField":
+                value = json.dumps(value, separators=(",", ":"))
+        elif key.startswith("_") or (
+            key not in columns and key.rsplit("__", 1)[0] not in columns
+        ):
+            raise SuggestionError(
+                "Use table column filters such as country or qty__gte."
+            )
+        items = value if isinstance(value, list) else [value]
+        if not items:
+            if fields is None:
+                raise SuggestionError("A filter needs at least one value.")
+            pairs.append((key, ""))
+        for item in items:
+            if not isinstance(item, (str, int, float)) or isinstance(item, bool):
+                raise SuggestionError(
+                    "Use text or numbers for field and filter values."
+                )
+            if (
+                fields is not None
+                and "choices" in field
+                and str(item) not in {choice["value"] for choice in field["choices"]}
+            ):
+                raise SuggestionError(
+                    f"Invalid choice for {key}. Check enrichment_docs."
+                )
+            pairs.append((key, str(item)))
+    return pairs
+
+
+async def suggest_enrichment(
+    datasette, actor, database, table, slug, options=None, filters=None
+):
+    try:
+        db = await _target(datasette, actor, database, table)
+        if not isinstance(slug, str) or not re.fullmatch(
+            r"[\w.-]+", slug, flags=re.ASCII
+        ):
+            return _error("Invalid enrichment slug.")
+        installed = await get_enrichments(datasette)
+        enrichment = installed.get(slug)
+        if enrichment is None:
+            return await _unknown_enrichment(datasette, actor, db, table, installed)
+        try:
+            doc = await _describe(datasette, actor, db, table, enrichment)
+        except Exception:  # noqa: BLE001 - isolate third-party form errors
+            return _error("This enrichment is unavailable for this table.")
+        params = _pairs(options, fields=doc["fields"])
+        if "lookup_targets" in doc and options and "lookup_column" in options:
+            target = options.get(
+                "lookup_table", doc["fields"]["lookup_table"].get("default")
+            )
+            columns = doc["lookup_targets"].get(target, {}).get("columns", [])
+            if options["lookup_column"] not in columns:
+                return _error(
+                    "Choose a matching column from the selected lookup table."
+                )
+        query = _pairs(filters, columns=await db.table_columns(table))
+    except SuggestionError as ex:
+        return _error(str(ex))
+
+    # Count through Datasette itself so the scope matches the linked table.
+    response = await datasette.client.get(
+        datasette.urls.table(database, table, format="json"),
+        params=query
+        + [("_size", "1"), ("_extra", "count"), ("_nofacet", "1"), ("_nosuggest", "1")],
+        actor=actor,
+    )
+    if response.status_code != 200:
+        return _error("Cannot load this selection. Check the filters.")
+    count = response.json().get("count")
+    path = str(datasette.urls.table(database, table))
+    if query:
+        path += "?" + urlencode(query)
+    path += "#enrich/" + slug
+    if params:
+        path += "?" + urlencode(params)
+    scope = f"{database} / {table}"
+    if count is not None:
+        scope += f" · {count:,} row{'s' if count != 1 else ''}"
+    html = Markup(
+        '<p><a data-agent-panel-link href="{}"><strong>Review {}</strong></a>'
+        " · {}<br><small>Review the settings before starting the job.</small></p>"
+    ).format(path, enrichment.name, scope)
+    return json.dumps(
+        {
+            "ok": True,
+            "path": path,
+            "row_count": count,
+            "_html": str(html),
+            "message": "Review link shown. No job started. You can open path with show_in_panel.",
+        }
+    )
