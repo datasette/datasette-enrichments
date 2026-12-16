@@ -611,3 +611,44 @@ async def test_action_registered(datasette):
     action = datasette.actions.get("enrichments")
     assert action.name == "enrichments"
     assert action.resource_class.__name__ == "DatabaseResource"
+
+
+@pytest.mark.asyncio
+async def test_dialog_filters_and_fallback(datasette):
+    options = {"actor": {"id": "root"}, "headers": {"X-Enrichment-Dialog": "1"}}
+    url = "/-/enrich/data/t"
+    query = "?id__gte=1&id__lte=1&_nocol=s&_size=1&_sort_desc=id&_next=2"
+    picker = await datasette.client.get(url + query, **options)
+    assert picker.status_code == 200
+    assert "#enrich/uppercasedemo" in picker.text
+    assert "1 row selected" in picker.text
+    assert "<html" not in picker.text
+    assert "X-Enrichment-Dialog" in picker.headers["vary"]
+
+    url += "/uppercasedemo" + query
+    invalid = await datasette.client.post(url, data={"columns": "missing"}, **options)
+    assert 'role="alert"' in invalid.text
+    assert 'id="enrichment-form"' in invalid.text
+    assert not hasattr(datasette, "_initialize_called_with")
+
+    response = await datasette.client.post(url, data={"columns": "s"}, **options)
+    assert response.json() == {
+        "redirect": "/data/t?id__gte=1&id__lte=1&_enrichment_job=1"
+    }
+    await wait_for_job(datasette, 1, "data", timeout=3)
+    rows = datasette._test_db.execute("select s from t order by id").fetchall()
+    assert rows == [("HELLO",), ("goodbye",)]
+
+    jobs_path = "/-/enrich/data/-/jobs"
+    standalone = await datasette.client.get(
+        jobs_path + "?table=t", actor={"id": "root"}
+    )
+    assert "<html" in standalone.text
+    assert 'href="/-/enrich/data/-/jobs/1"' in standalone.text
+    assert "Convert to uppercase" in standalone.text
+    for path in (jobs_path, jobs_path + "/1"):
+        denied = await datasette.client.get(path, headers=options["headers"])
+        assert denied.status_code == 403
+        fragment = await datasette.client.get(path, **options)
+        assert "<html" not in fragment.text
+        assert 'id="enrichment-title"' in fragment.text

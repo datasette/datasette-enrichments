@@ -4,7 +4,7 @@ import datetime
 from datasette import hookimpl
 from datasette.permissions import Action, PermissionSQL
 from datasette.resources import DatabaseResource
-from datasette.utils import async_call_with_supported_arguments, tilde_encode, sqlite3
+from datasette.utils import async_call_with_supported_arguments, tilde_encode
 from datasette_secrets import Secret, get_secret
 import json
 import secrets
@@ -146,9 +146,7 @@ async def record_progress(db, job_id, success_count, error_count, message=""):
         ) values (
             :job_id, :timestamp_ms_2025, :success_count, :error_count, {}
         )
-    """.format(
-            ":message" if message else "null"
-        ),
+    """.format(":message" if message else "null"),
         {
             "job_id": job_id,
             "timestamp_ms_2025": int(time.time() * 1000) - JAN_1_2025_EPOCH,
@@ -378,9 +376,7 @@ class Enrichment(ABC):
                         :enrichment, 'pending', :database_name, :table_name, :filter_querystring, :config,
                         datetime('now'), :row_count, 0, 0, 0{}
                     )
-                """.format(
-                        ", :actor_id" if actor_id else ", null"
-                    ),
+                """.format(", :actor_id" if actor_id else ", null"),
                     {
                         "enrichment": self.slug,
                         "database_name": db.name,
@@ -539,8 +535,11 @@ def register_routes():
 
 
 @hookimpl
-def extra_js_urls(datasette, view_name):
-    if view_name not in ("table", "row"):
+def extra_js_urls(datasette, view_name, template):
+    if view_name not in ("table", "row", "database") and template not in (
+        "enrichment_jobs.html",
+        "enrichment_job.html",
+    ):
         return []
     return [
         {
@@ -551,8 +550,11 @@ def extra_js_urls(datasette, view_name):
 
 
 @hookimpl
-def extra_css_urls(datasette, view_name):
-    if view_name not in ("table", "row"):
+def extra_css_urls(datasette, view_name, template):
+    if view_name not in ("table", "row", "database") and template not in (
+        "enrichment_jobs.html",
+        "enrichment_job.html",
+    ):
         return []
     return [datasette.static("dialog.css", plugin="datasette-enrichments")]
 
@@ -582,10 +584,10 @@ def table_actions(datasette, actor, database, table, request):
                     "description": "Run a data cleaning operation against every selected row",
                 }
             ]
-            # Are there any runs?
-            try:
+            db = datasette.get_database(database)
+            if await db.table_exists("_enrichment_jobs"):
                 job_count = (
-                    await datasette.get_database(database).execute(
+                    await db.execute(
                         "select count(*) from _enrichment_jobs where database_name = ? and table_name = ?",
                         (database, table),
                     )
@@ -604,8 +606,6 @@ def table_actions(datasette, actor, database, table, request):
                             ),
                         }
                     )
-            except sqlite3.OperationalError:  # No such table
-                pass
 
             return items
 
@@ -620,17 +620,17 @@ def database_actions(datasette, actor, database):
             actor=actor,
             resource=DatabaseResource(database),
         ):
-            # Are there any runs?
-            try:
+            db = datasette.get_database(database)
+            if await db.table_exists("_enrichment_jobs"):
                 job_count = (
-                    await datasette.get_database(database).execute(
+                    await db.execute(
                         "select count(*) from _enrichment_jobs where database_name = ?",
                         (database,),
                     )
                 ).single_value()
                 if not job_count:
                     return
-            except sqlite3.OperationalError:  # No such table
+            else:
                 return
             return [
                 {
@@ -685,279 +685,47 @@ def row_actions(datasette, database, table, actor, row):
     return inner
 
 
-async def jobs_for_table(datasette, database_name, table_name):
-    jobs = []
-    db = datasette.get_database(database_name)
-    if await db.table_exists("_enrichment_jobs"):
-        sql = "select * from _enrichment_jobs where database_name = ? and table_name = ? and status = 'running' order by id desc"
-        jobs = [
-            dict(row)
-            for row in (await db.execute(sql, (database_name, table_name))).rows
-        ]
-    return jobs
+@hookimpl
+def top_table(datasette, request, database, table):
+    async def inner():
+        db = datasette.get_database(database)
+        if not await db.table_exists("_enrichment_jobs") or not await datasette.allowed(
+            action="enrichments",
+            actor=request.actor,
+            resource=DatabaseResource(database),
+        ):
+            return
 
+        # Keep the job we just started visible even if it finished before
+        # the redirect, as well as any other active jobs on this table.
+        jobs = (
+            await db.execute(
+                """
+                select id, enrichment, status, done_count, row_count, error_count
+                from _enrichment_jobs
+                where database_name = ? and table_name = ?
+                and (status in ('pending', 'running', 'paused') or id = ?)
+                order by id desc
+                """,
+                (database, table, request.args.get("_enrichment_job")),
+            )
+        ).rows
+        if not jobs:
+            return
+        return Markup(
+            await datasette.render_template(
+                "_enrichment_progress.html",
+                {
+                    "database": database,
+                    "jobs": jobs,
+                    "enrichments": await get_enrichments(datasette),
+                },
+                request=request,
+            )
+        )
 
-CUSTOM_ELEMENT_JS = """
-class JobProgress extends HTMLElement {
-  static observedAttributes = ['api-url', 'poll-interval'];
+    return inner
 
-  constructor() {
-    super();
-    this.pollInterval = null;
-    this.sections = [];
-    this.total = 0;
-    this.initialized = false;
-    this.attachShadow({ mode: 'open' });
-
-    const style = document.createElement('style');
-    style.textContent = `
-      :host {
-        display: none;
-        font-family: Helvetica, Arial, sans-serif;
-      }
-
-      :host(.initialized) {
-        display: block;
-      }
-
-      .container {
-        border: 1px solid #ddd;
-        border-radius: 4px;
-        padding: 1rem;
-      }
-
-      h2 {
-        margin: 0 0 1rem 0;
-        font-size: 1.25rem;
-        font-weight: 500;
-      }
-
-      .job-link {
-        color: #2196F3;
-        text-decoration: none;
-      }
-
-      .job-link:hover {
-        text-decoration: underline;
-      }
-
-      .progress-wrapper {
-        width: 100%;
-        height: 24px;
-        background: #f5f5f5;
-        border-radius: 12px;
-        overflow: hidden;
-        position: relative;
-      }
-
-      .progress-bar {
-        height: 100%;
-        position: absolute;
-        transition: all 0.3s ease;
-      }
-
-      .progress-success {
-        background: #4CAF50;
-      }
-
-      .progress-error {
-        background: #f44336;
-      }
-
-      .progress-stats {
-        display: flex;
-        justify-content: space-between;
-        margin-top: 0.5rem;
-        color: #666;
-      }
-
-      .stat {
-        display: flex;
-        align-items: center;
-        gap: 0.5rem;
-      }
-
-      .stat-dot {
-        width: 8px;
-        height: 8px;
-        border-radius: 50%;
-      }
-
-      .stat-dot.success {
-        background: #4CAF50;
-      }
-
-      .stat-dot.error {
-        background: #f44336;
-      }
-    `;
-
-    const template = document.createElement('template');
-    let h2 = `<h2><a href="#" class="job-link"></a></h2>`;
-    if (this.getAttribute('hide-title')) {
-       h2 = h2.replace('<h2>', '<h2 style="display: none;">');
-    }
-    template.innerHTML = `
-      <div class="container" role="region" aria-label="Task enrichment progress">
-        ${h2}
-        <div class="progress-wrapper" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-        </div>
-        <div class="progress-stats" aria-live="polite">
-          <div class="stat">
-            <div class="stat-dot success" aria-hidden="true"></div>
-            <span class="completed-count">0</span>
-            <span class="sr-only">tasks</span> completed
-          </div>
-          <div class="stat">
-            <div class="stat-dot error" aria-hidden="true"></div>
-            <span class="error-count">0</span>
-            <span class="sr-only">tasks with</span> errors
-          </div>
-          <div class="stat">
-            Total: <span class="total-count">0</span>
-            <span class="sr-only">tasks</span>
-          </div>
-        </div>
-      </div>
-    `;
-
-    this.shadowRoot.appendChild(style);
-    this.shadowRoot.appendChild(template.content.cloneNode(true));
-  }
-
-  connectedCallback() {
-    const apiUrl = this.getAttribute('api-url');
-    if (apiUrl) {
-      this.startPolling();
-    }
-  }
-
-  disconnectedCallback() {
-    this.stopPolling();
-  }
-
-  async startPolling() {
-    const pollMs = parseInt(this.getAttribute('poll-interval')) || 1000;
-    const apiUrl = this.getAttribute('api-url');
-
-    const poll = async () => {
-      try {
-        const response = await fetch(apiUrl);
-        // Stop polling if response is not OK (non-200 status)
-        if (!response.ok) {
-          console.error(`Failed to fetch progress: ${response.status} ${response.statusText}`);
-          this.stopPolling();
-          return;
-        }
-        const data = await response.json();
-        // Initialize component with first API response
-        if (!this.initialized) {
-          this.initialized = true;
-          this.classList.add('initialized');
-          this.total = data.total;
-          this.shadowRoot.querySelector('.total-count').textContent = this.total;
-          this.shadowRoot.querySelector('.job-link').textContent = data.title;
-          this.shadowRoot.querySelector('.job-link').setAttribute('href', data.url);
-        }
-        this.updateProgress(data.sections);
-        if (data.is_complete) {
-          this.stopPolling();
-        }
-      } catch (error) {
-        console.error('Error polling progress:', error);
-        this.stopPolling();
-      }
-    };
-    this.pollInterval = setInterval(poll, pollMs);
-    poll();
-  }
-
-  stopPolling() {
-    clearInterval(this.pollInterval);
-  }
-
-  updateProgress(sections) {
-    const progressWrapper = this.shadowRoot.querySelector('.progress-wrapper');
-    // Clear existing bars
-    progressWrapper.innerHTML = '';
-    // Calculate totals
-    let completed = 0;
-    let errors = 0;
-    let currentPosition = 0;
-    // Create and position bars
-    sections.forEach(section => {
-      const width = (section.count / this.total) * 100;
-      const bar = document.createElement('div');
-      bar.className = `progress-bar progress-${section.type}`;
-      bar.style.width = `${width}%`;
-      bar.style.left = `${currentPosition}%`;
-      progressWrapper.appendChild(bar);
-      currentPosition += width;
-      if (section.type === 'success') {
-        completed += section.count;
-      } else {
-        errors += section.count;
-      }
-    });
-    // Update stats
-    this.shadowRoot.querySelector('.completed-count').textContent = completed;
-    this.shadowRoot.querySelector('.error-count').textContent = errors;
-    const totalProgress = ((completed + errors) / this.total) * 100;
-    // Update ARIA
-    progressWrapper.setAttribute('aria-valuenow', totalProgress);
-    progressWrapper.setAttribute('aria-label',
-      `Overall progress: ${Math.round(totalProgress)}%. ` +
-      `${completed} tasks completed, ${errors} errors, ${this.total} total tasks`
-    );
-  }
-}
-customElements.define('job-progress', JobProgress);
-"""
-
-POLL_JS = (
-    CUSTOM_ELEMENT_JS
-    + """
-async function initEnrichmentProgress(jobs) {
-  try {
-    // Validate jobs argument
-    if (!Array.isArray(jobs)) {
-      throw new Error('jobs argument must be an array');
-    }
-
-    // Find the first table element
-    const firstTable = document.querySelector('table');
-    if (!firstTable) {
-      console.warn('No table element found on page');
-      return;
-    }
-
-    // Create a container for our progress elements
-    const container = document.createElement('div');
-
-    // Add each job's progress element
-    jobs.forEach(job => {
-      if (!job.id) {
-        console.warn('Job missing ID, skipping:', job);
-        return;
-      }
-      const progressElement = document.createElement('job-progress');
-      progressElement.setAttribute('api-url', `/-/enrichment-jobs/{{ database }}/${job.id}`);
-      progressElement.style.marginBottom = '1rem';
-      container.appendChild(progressElement);
-    });
-
-    // Insert the container before the table
-    firstTable.parentNode.insertBefore(container, firstTable);
-  } catch (error) {
-    console.error('Error initializing enrichment progress:', error);
-  }
-}
-
-document.addEventListener('DOMContentLoaded', () => {
-  initEnrichmentProgress({{ jobs }});
-});
-"""
-)
 
 _restart_running_jobs_lock = asyncio.Lock()
 
@@ -976,14 +744,10 @@ async def _restart_running_jobs_task(datasette):
             continue
 
         # Find jobs marked as 'running'
-        running_jobs = (
-            await db.execute(
-                """
+        running_jobs = (await db.execute("""
             SELECT * FROM _enrichment_jobs
             WHERE status = 'running'
-            """
-            )
-        ).rows
+            """)).rows
 
         # Grab all known enrichments
         all_enrichments = await get_enrichments(datasette)
@@ -1026,24 +790,6 @@ def asgi_wrapper(datasette):
         return wrapped_app
 
     return wrap_with_task_starter
-
-
-@hookimpl
-def extra_body_script(datasette, database, table, view_name):
-    async def inner():
-        if view_name != "table":
-            return ""
-        jobs = await jobs_for_table(datasette, database, table)
-        if not jobs:
-            return ""
-        return {
-            "module": True,
-            "script": POLL_JS.replace("{{ database }}", database).replace(
-                "{{ jobs }}", json.dumps(jobs)
-            ),
-        }
-
-    return inner
 
 
 @hookimpl

@@ -5,10 +5,6 @@ dialog.enrichment-dialog {
   overflow-wrap: anywhere;
 }
 
-.enrichment-dialog .modal-header datasette-copy-button {
-  margin-left: auto;
-}
-
 .enrichment-dialog .modal-body {
   line-height: 1.45;
 }
@@ -170,5 +166,295 @@ dialog.enrichment-dialog {
 
   .enrichment-dialog .modal-btn {
     padding-inline: 12px;
+  }
+}
+
+/* The same job list and details are used on their standalone URLs. */
+.enrichment-jobs {
+  max-width: 48rem;
+  font:
+    0.9rem/1.45 system-ui,
+    sans-serif;
+  overflow-wrap: anywhere;
+  color: #162234;
+}
+
+.enrichment-jobs a {
+  color: #1a56db;
+}
+
+.enrichment-jobs .enrichment-job-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.enrichment-job-list li + li {
+  border-top: 1px solid #d8e6f5;
+}
+
+.enrichment-jobs .enrichment-job-link {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 5px 12px;
+  padding: 14px 10px;
+  border-radius: 6px;
+  text-decoration: none;
+}
+
+.enrichment-job-link:is(:hover, :focus-visible) {
+  background: #eef6ff;
+}
+
+.enrichment-job-link:is(:hover, :focus-visible) .enrichment-job-name {
+  text-decoration: underline;
+}
+
+.enrichment-job-name {
+  font-weight: 600;
+}
+
+.enrichment-job-id {
+  margin-right: 4px;
+  font:
+    0.8rem ui-monospace,
+    monospace;
+  color: #536276;
+}
+
+.enrichment-job-meta,
+.enrichment-rows {
+  color: #536276;
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.enrichment-job-state {
+  display: grid;
+  grid-column: 2;
+  grid-row: 1 / 3;
+  justify-items: end;
+  align-content: center;
+  gap: 5px;
+}
+
+.enrichment-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 1rem;
+  background: #eef1f5;
+  color: #475569;
+  padding: 2px 9px;
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+
+.enrichment-status::before {
+  content: "";
+  height: 6px;
+  width: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.enrichment-status[data-status="finished"] {
+  background: #e4f6ec;
+  color: #17673c;
+}
+
+.enrichment-status[data-status="running"] {
+  background: #e3efff;
+  color: #1a56db;
+}
+
+.enrichment-status[data-status="paused"] {
+  background: #fff3d6;
+  color: #844606;
+}
+
+.enrichment-errors {
+  color: #aa2921;
+}
+
+.enrichment-jobs progress {
+  display: block;
+  width: 100%;
+  accent-color: #1a56db;
+  height: 9px;
+}
+
+.enrichment-job-heading,
+.enrichment-job-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.enrichment-job-detail progress {
+  margin: 5px 0 10px;
+  height: 14px;
+}
+
+.enrichment-job-actions {
+  margin-top: 16px;
+  justify-content: start;
+}
+
+.enrichment-job-actions form {
+  margin: 0;
+}
+
+.enrichment-job-actions button {
+  color: #1a56db;
+  border: 1px solid #c1d3e8;
+  border-radius: 5px;
+  padding: 7px 12px;
+  background: #fff;
+  cursor: pointer;
+}
+
+.enrichment-job-actions [data-action="cancel"] {
+  color: #aa2921;
+}
+
+.enrichment-job-detail h3 {
+  font-size: 0.9rem;
+  margin: 16px 0 0;
+}
+
+.enrichment-job-detail dl {
+  display: grid;
+  grid-template-columns: minmax(6rem, 28%) minmax(0, 1fr);
+  gap: 10px 16px;
+  border-top: 1px solid #d8e6f5;
+  padding: 14px 0 0;
+  margin: 10px 0 0;
+  font-size: 0.84rem;
+}
+
+.enrichment-job-detail dt {
+  color: #536276;
+}
+
+.enrichment-job-detail dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.enrichment-job-detail code {
+  white-space: pre-wrap;
+}
+
+@media (max-width: 520px) {
+  .enrichment-job-link {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 12px 2px;
+  }
+
+  .enrichment-job-state {
+    grid-area: auto;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .enrichment-job-detail dl {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 3px;
+  }
+
+  .enrichment-job-detail dd + dt {
+    margin-top: 6px;
+  }
+}
+
+.enrichment-progress {
+  display: grid;
+  gap: 12px;
+  margin: 16px 0 22px;
+}
+
+.enrichment-panel {
+  background: #fff;
+  border: 1px solid #c5d9f5;
+  border-radius: 9px;
+  padding: 16px 20px;
+  color: #142b52;
+  font:
+    0.95rem/1.4 system-ui,
+    sans-serif;
+  overflow-wrap: anywhere;
+}
+
+.enrichment-panel-heading,
+.enrichment-panel [data-job-id] {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.enrichment-panel-heading {
+  margin-bottom: 12px;
+}
+
+.enrichment-panel-heading strong {
+  font-size: 1.05rem;
+}
+
+.enrichment-panel-heading a {
+  font-weight: 500;
+  font-size: 0.88rem;
+  margin-left: auto;
+}
+
+.enrichment-panel .enrichment-rows {
+  font-size: 0.93rem;
+  color: inherit;
+}
+
+.enrichment-panel progress {
+  order: -1;
+  flex: 1 0 100%;
+  height: 16px;
+  appearance: none;
+  background: #e4edfc;
+  accent-color: #1a56db;
+  border: none;
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.enrichment-panel progress::-webkit-progress-bar {
+  background: #e4edfc;
+}
+
+.enrichment-panel progress::-webkit-progress-value {
+  background-color: #1a56db;
+}
+
+.enrichment-percent {
+  margin-left: auto;
+  font-size: 1.1rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.enrichment-jobs .enrichment-percent,
+.enrichment-job-list [data-status="finished"] ~ progress {
+  display: none;
+}
+
+@media (max-width: 520px) {
+  .enrichment-panel {
+    padding: 12px;
+  }
+  .enrichment-panel .enrichment-rows {
+    order: 1;
+    flex-basis: 100%;
   }
 }

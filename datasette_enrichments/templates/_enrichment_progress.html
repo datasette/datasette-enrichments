@@ -1,0 +1,17 @@
+{% import "_enrichment_job.html" as ui %}
+<section class="enrichment-progress" aria-label="Enrichment progress">
+  {% for job in jobs %}
+    {% set enrichment = enrichments.get(job.enrichment) %}
+    <div class="enrichment-panel">
+      <div class="enrichment-panel-heading">
+        <strong>{{ enrichment.name if enrichment else job.enrichment }}</strong>
+        <span class="enrichment-job-id">Job #{{ job.id }}</span>
+        <a href="{{ urls.path('/-/enrich/' ~ database ~ '/-/jobs/' ~ job.id) }}">View job</a>
+      </div>
+      <div data-job-id="{{ job.id }}">
+        {{ ui.status(job) }}
+        {{ ui.rows(job, detail=true) }}
+      </div>
+    </div>
+  {% endfor %}
+</section>

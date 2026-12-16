@@ -18,21 +18,25 @@ async def check_permissions(datasette, request, database):
         raise Forbidden("Permission denied for enrichments")
 
 
-async def job_view(datasette, request):
-    "Page showing details of an enrichment job"
-    from . import (
-        get_enrichments,
-        ensure_tables,
-        CUSTOM_ELEMENT_JS,
-        ms_since_2025_to_datetime,
+async def render_page(datasette, request, templates, **context):
+    """Serve the same content in a dialog or a standalone page."""
+    context["dialog"] = request.headers.get("x-enrichment-dialog") == "1"
+    return Response.html(
+        await datasette.render_template(templates, context, request=request),
+        headers={"Vary": "X-Enrichment-Dialog"},
     )
+
+
+async def job_view(datasette, request):
+    from . import get_enrichments, ms_since_2025_to_datetime
 
     job_id = request.url_vars["job_id"]
     database = request.url_vars["database"]
     await check_permissions(datasette, request, database)
 
     db = datasette.get_database(database)
-    await ensure_tables(db)
+    if not await db.table_exists("_enrichment_jobs"):
+        raise NotFound("Job not found")
 
     job = (
         await db.execute(
@@ -67,24 +71,25 @@ async def job_view(datasette, request):
         message["timestamp"] = ms_since_2025_to_datetime(message["timestamp_ms_2025"])
 
     job = dict(job)
-    config = json.loads(job["config"])
-    return Response.html(
-        await datasette.render_template(
-            "enrichment_job.html",
-            {
-                "database": database,
-                "job": job,
-                "config": config,
-                "enrichment": enrichment,
-                "custom_element": CUSTOM_ELEMENT_JS,
-                "messages": messages,
-            },
-            request=request,
-        )
+    config = json.loads(job["config"] or "{}")
+    for key in ("enrichment_secret", "api_key", "api_token"):
+        config.pop(key, None)
+    return await render_page(
+        datasette,
+        request,
+        "enrichment_job.html",
+        database=database,
+        table=job["table_name"],
+        job=job,
+        config=config,
+        enrichment=enrichment,
+        messages=messages,
     )
 
 
 async def list_jobs_view(datasette, request):
+    from . import get_enrichments
+
     database = request.url_vars["database"]
     await check_permissions(datasette, request, database)
     db = datasette.get_database(database)
@@ -94,23 +99,22 @@ async def list_jobs_view(datasette, request):
     if table:
         where.append("table_name = :table_name")
         params["table_name"] = table
-    sql = "select * from _enrichment_jobs where {where} order by id desc".format(
-        where=" and ".join(where)
-    )
+    sql = """
+        select id, enrichment, table_name, status, started_at, row_count, done_count, error_count
+        from _enrichment_jobs where {} order by id desc
+    """.format(" and ".join(where))
     if await db.table_exists("_enrichment_jobs"):
         jobs = [dict(row) for row in (await db.execute(sql, params)).rows]
     else:
         jobs = []
-    return Response.html(
-        await datasette.render_template(
-            "enrichment_jobs.html",
-            {
-                "database": database,
-                "table": table,
-                "jobs": jobs,
-            },
-            request=request,
-        )
+    return await render_page(
+        datasette,
+        request,
+        "enrichment_jobs.html",
+        database=database,
+        table=table,
+        jobs=jobs,
+        enrichments=await get_enrichments(datasette),
     )
 
 
@@ -120,6 +124,11 @@ PAGE_OPTIONS = (
     "_sort_desc",
     "_next",
     "_size",
+    "_col",
+    "_nocol",
+    "_label",
+    "_labels",
+    "_shape",
     "_enrichment",
     "_enrichment_job",
 )
@@ -190,20 +199,15 @@ async def enrichment_view(datasette, request):
             datasette, request, enrichment, filtered_data, form
         )
 
-    return Response.html(
-        await datasette.render_template(
-            ["enrichment-{}.html".format(enrichment.slug), "enrichment.html"],
-            {
-                "database": database,
-                "table": table,
-                "dialog": request.headers.get("x-enrichment-dialog") == "1",
-                "filtered_data": filtered_data,
-                "enrichment": enrichment,
-                "enrichment_form": form,
-            },
-            request=request,
-        ),
-        headers={"Vary": "X-Enrichment-Dialog"},
+    return await render_page(
+        datasette,
+        request,
+        [f"enrichment-{enrichment.slug}.html", "enrichment.html"],
+        database=database,
+        table=table,
+        filtered_data=filtered_data,
+        enrichment=enrichment,
+        enrichment_form=form,
     )
 
 
@@ -235,19 +239,14 @@ async def enrichment_picker(datasette, request):
             }
         )
 
-    return Response.html(
-        await datasette.render_template(
-            "enrichment_picker.html",
-            {
-                "database": database,
-                "table": table,
-                "dialog": request.headers.get("x-enrichment-dialog") == "1",
-                "filtered_data": filtered_data,
-                "enrichments_and_paths": enrichments_and_paths,
-            },
-            request=request,
-        ),
-        headers={"Vary": "X-Enrichment-Dialog"},
+    return await render_page(
+        datasette,
+        request,
+        "enrichment_picker.html",
+        database=database,
+        table=table,
+        filtered_data=filtered_data,
+        enrichments_and_paths=enrichments_and_paths,
     )
 
 
@@ -395,6 +394,7 @@ async def cancel_job(db, job_id, message):
 
 
 async def update_job_status_view(datasette, request, action):
+    await check_permissions(datasette, request, request.url_vars["database"])
     db = datasette.get_database(request.url_vars["database"])
     message = ""
     if request.actor and request.actor.get("id"):
@@ -411,6 +411,8 @@ async def update_job_status_view(datasette, request, action):
             await cancel_job(db, job_id, message)
     except ValueError as ve:
         return Response(str(ve), status=400)
+    if request.headers.get("x-enrichment-dialog") == "1":
+        return await job_view(datasette, request)
     return Response.redirect(
         datasette.urls.path(
             "/-/enrich/{}/-/jobs/{}".format(request.url_vars["database"], job_id)

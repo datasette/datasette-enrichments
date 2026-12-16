@@ -2,6 +2,9 @@
 // #enrich/<slug>?field=value&field=value and never starts a job by itself.
 const route = /^#enrich(?:\/([\w.-]+)(?:\?(.*))?)?$/;
 
+const jobsRoute = /^#enrichment-jobs(?:\/(\d+))?$/;
+const headers = { "X-Enrichment-Dialog": "1" };
+
 function bindOptions(form, options) {
   // Only share editable fields. In particular, never populate or copy a
   // password, a hidden field, or the plugin's per-job secret.
@@ -43,8 +46,6 @@ function bindOptions(form, options) {
   const update = () => {
     const hash = prefix + (options.size ? "?" + options : "");
     if (location.hash !== hash) history.replaceState(history.state, "", hash);
-    form.closest("dialog").querySelector("datasette-copy-button").value =
-      location.href;
   };
   function edited(event) {
     if (!fields.includes(event.target)) return;
@@ -68,27 +69,85 @@ function bindOptions(form, options) {
   update();
 }
 
-function setup(trigger) {
+// Refresh only the status of active jobs, keeping the user's scroll position
+// and focus on the list link or job controls.
+function watchJobs(container, url, signal) {
+  const active = container.querySelectorAll(
+    '[data-status="running"], [data-status="pending"], [data-status="paused"]',
+  );
+  if (!active.length || signal?.aborted) return;
+  setTimeout(
+    async () => {
+      if (signal?.aborted || !container.isConnected) return;
+      try {
+        const response = await fetch(url, { headers, signal });
+        if (!response.ok) return;
+        const page = new DOMParser().parseFromString(
+          await response.text(),
+          "text/html",
+        );
+        if (signal?.aborted) return;
+        for (const badge of active) {
+          const job = badge.closest("[data-job-id]");
+          const fresh = page.querySelector(
+            `[data-job-id="${job.dataset.jobId}"]`,
+          );
+          if (!fresh) continue;
+          const sameStatus =
+            badge.dataset.status ===
+            fresh.querySelector("[data-status]").dataset.status;
+          if (sameStatus && job.closest(".enrichment-job-detail")) {
+            // Keep the action buttons in place. The cursor and counts come
+            // from the same snapshot, including the first saved cursor.
+            for (const selector of [
+              ".enrichment-job-progress",
+              ".enrichment-job-facts",
+            ]) {
+              job
+                .querySelector(selector)
+                .replaceWith(fresh.querySelector(selector));
+            }
+          } else {
+            job.replaceChildren(...fresh.childNodes);
+          }
+        }
+        watchJobs(container, url, signal);
+      } catch (error) {
+        if (!signal?.aborted)
+          console.warn("Could not refresh enrichment jobs", error);
+      }
+    },
+    container.querySelector('[data-status="running"]') ? 1500 : 4000,
+  );
+}
+
+function setup(picker, jobs) {
   const modal = DatasetteModal.create();
   const dialog = modal.dialog;
   dialog.className = "enrichment-dialog";
   dialog.setAttribute("aria-labelledby", "enrichment-title");
   document.body.append(modal);
 
-  trigger.setAttribute("aria-haspopup", "dialog");
-  trigger.addEventListener("click", (event) => {
-    if (
-      event.defaultPrevented ||
-      event.button ||
-      event.metaKey ||
-      event.ctrlKey ||
-      event.shiftKey ||
-      event.altKey
-    )
-      return;
-    event.preventDefault();
-    location.hash = "enrich";
-  });
+  for (const [trigger, hash] of [
+    [picker, "enrich"],
+    [jobs, "enrichment-jobs"],
+  ]) {
+    if (!trigger) continue;
+    trigger.setAttribute("aria-haspopup", "dialog");
+    trigger.addEventListener("click", (event) => {
+      if (
+        event.defaultPrevented ||
+        event.button ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey
+      )
+        return;
+      event.preventDefault();
+      location.hash = hash;
+    });
+  }
 
   let pending;
   dialog.addEventListener("close", (event) => {
@@ -96,7 +155,7 @@ function setup(trigger) {
     if (event.target !== dialog || dialog.open) return;
     pending?.abort();
     dialog.replaceChildren();
-    if (route.test(location.hash)) {
+    if (route.test(location.hash) || jobsRoute.test(location.hash)) {
       history.replaceState(
         history.state,
         "",
@@ -107,12 +166,15 @@ function setup(trigger) {
   dialog.addEventListener("click", (event) => {
     if (event.target.closest(".enrichment-cancel"))
       modal.requestClose("cancel");
-    if (event.target.closest(".enrichment-back")) location.hash = "enrich";
+    const back = event.target.closest("[data-back]");
+    if (back) location.hash = back.dataset.back;
   });
 
-  async function render(body) {
-    const match = route.exec(location.hash);
-    if (!match) {
+  async function render(submitted) {
+    const job = jobsRoute.exec(location.hash);
+    const match = job || route.exec(location.hash);
+    const trigger = job ? jobs : picker;
+    if (!match || !trigger) {
       if (dialog.open) modal.close();
       return;
     }
@@ -123,35 +185,41 @@ function setup(trigger) {
     pending = new AbortController();
     const { signal } = pending;
 
-    if (!body) {
+    if (!submitted) {
       dialog.innerHTML = `
-        <div class="modal-body" id="enrichment-title" role="status">Loading enrichments…</div>
+        <div class="modal-body" id="enrichment-title" role="status">Loading…</div>
         <div class="modal-footer">
           <button type="button" class="modal-btn modal-btn-ghost enrichment-cancel">Cancel</button>
         </div>`;
       modal.show({ returnFocusTo: trigger });
     }
     try {
-      const response = await fetch(url, {
-        method: body ? "POST" : "GET",
-        headers: { "X-Enrichment-Dialog": "1" },
-        body,
+      const response = await fetch(submitted ? submitted.action : url, {
+        method: submitted ? "POST" : "GET",
+        headers,
+        body: submitted
+          ? new URLSearchParams(new FormData(submitted))
+          : undefined,
         signal,
       });
       if (!response.ok) {
+        if (job && response.status === 400)
+          throw new Error(await response.text());
         throw new Error(
           response.status === 404
-            ? "Enrichment not found."
+            ? job
+              ? "Job not found."
+              : "Enrichment not found."
             : `Request failed (${response.status}).`,
         );
       }
       if (
-        body &&
+        submitted &&
         response.headers.get("content-type")?.includes("application/json")
       ) {
         const result = await response.json();
         location.assign(result.redirect);
-        return;
+        return true;
       }
       const html = await response.text();
       if (signal.aborted || !dialog.open) return;
@@ -159,10 +227,9 @@ function setup(trigger) {
       if (!page.querySelector("#enrichment-title")) {
         // Plugins that replace the entire page supply their own UI.
         location.assign(url);
-        return;
+        return true;
       }
       dialog.replaceChildren(...page.body.childNodes);
-      dialog.querySelector("datasette-copy-button").value = location.href;
       const form = dialog.querySelector("#enrichment-form");
       if (form) {
         bindOptions(form, new URLSearchParams(query));
@@ -170,59 +237,93 @@ function setup(trigger) {
         // Module scope lets a plugin declare the same names on every open.
         for (const original of dialog.querySelectorAll("script:not([type])")) {
           const script = document.createElement("script");
-          script.type = "module";
-          script.textContent = original.textContent;
+          if (original.src) script.src = original.src;
+          else {
+            script.type = "module";
+            script.textContent = original.textContent;
+          }
           original.replaceWith(script);
         }
       }
+      if (job) watchJobs(dialog, url, signal);
+      const invalid = dialog.querySelector(
+        ".field.errors :is(input, select, textarea)",
+      );
       const focus =
-        dialog.querySelector(".field.errors :is(input, select, textarea)") ||
+        invalid ||
         dialog.querySelector(
-          ".enrichment-choices a, .field :is(input:not([type=hidden]), select, textarea)",
+          ".enrichment-choices a, .enrichment-job-link, .field :is(input:not([type=hidden]), select, textarea)",
         ) ||
         dialog.querySelector(".enrichment-cancel");
-      focus.focus({ preventScroll: true });
+      focus.focus({ preventScroll: !invalid });
     } catch (error) {
       if (signal.aborted) return;
       const message = document.createElement("p");
       message.setAttribute("role", "alert");
       message.textContent = error.message;
       const section = dialog.querySelector(".modal-body");
-      if (body) section.prepend(message);
+      if (submitted) section.prepend(message);
       else section.replaceChildren(message);
+      section.scrollTop = 0;
     }
   }
 
   dialog.addEventListener("submit", async (event) => {
-    if (event.target.id !== "enrichment-form") return;
+    const form = event.target;
+    if (!form.matches("#enrichment-form, .enrichment-job-actions form")) return;
     event.preventDefault();
     if (modal.busy) return;
-    const form = event.target;
-    const body = new URLSearchParams(new FormData(form));
+    if (
+      event.submitter?.dataset.action === "cancel" &&
+      !(await DatasetteModal.confirm({
+        message: "Cancel this enrichment job?",
+        confirmLabel: "Cancel job",
+        cancelLabel: "Keep job",
+        danger: true,
+      }))
+    )
+      return;
     modal.busy = true;
     form.inert = true;
-    const buttons = dialog.querySelectorAll(".modal-footer button");
+    const buttons = dialog.querySelectorAll(
+      ".modal-footer button, .enrichment-job-actions button",
+    );
     buttons.forEach((button) => (button.disabled = true));
-    try {
-      await render(body);
-    } finally {
-      modal.busy = false;
-      form.inert = false;
-      buttons.forEach((button) => (button.disabled = false));
-    }
+    // Keep submission locked while the browser navigates to the table.
+    if (await render(form)) return;
+    modal.busy = false;
+    form.inert = false;
+    buttons.forEach((button) => (button.disabled = false));
   });
 
   window.addEventListener("hashchange", () => render());
   render();
 }
 
-// Use the permission-checked action link as the source of the table filters
-// or primary key. Keep it usable without JavaScript and in a new tab.
-const trigger = Array.from(
+// Use the permission-checked action links for the table filters or primary key.
+// Keep them usable without JavaScript and in a new tab.
+const actions = Array.from(
   document.querySelectorAll(".actions-menu-links a"),
-).find(
-  (link) =>
-    link.origin === location.origin &&
-    /\/-\/enrich\/[^/]+\/[^/]+$/.test(link.pathname),
+).filter((link) => link.origin === location.origin);
+const picker = actions.find((link) =>
+  /\/-\/enrich\/[^/]+\/[^/]+$/.test(link.pathname),
 );
-if (trigger && window.DatasetteModal) setup(trigger);
+const jobs = actions.find((link) =>
+  /\/-\/enrich\/[^/]+\/-\/jobs$/.test(link.pathname),
+);
+if ((picker || jobs) && window.DatasetteModal) setup(picker, jobs);
+const progress = document.querySelector(".enrichment-progress");
+// Keep top_table as the fallback for templates without the standard toolbar.
+if (progress) document.querySelector(".table-tools")?.after(progress);
+if (progress && jobs) {
+  if (window.DatasetteModal) {
+    for (const link of progress.querySelectorAll(
+      ".enrichment-panel-heading a",
+    )) {
+      link.href = "#enrichment-jobs/" + link.pathname.split("/").pop();
+    }
+  }
+  watchJobs(progress, jobs.href);
+}
+const standalone = document.querySelector(".enrichment-jobs");
+if (standalone) watchJobs(standalone, location.href);
