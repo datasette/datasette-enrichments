@@ -6,7 +6,9 @@ Install Datasette Enrichments in the same environment as Datasette.
 datasette install datasette-enrichments
 ```
 
-**Resolve foreign keys** is built in. To use other enrichments, install the plugins that provide them.
+Enrichments are provided by Datasette plugins. The `datasette-enrichments` plugin includes **Resolve foreign keys**.
+
+Here are two examples of plugins you can install to add more enrichments.
 
 - [datasette-enrichments-re2](https://github.com/datasette/datasette-enrichments-re2) uses regular expressions to extract or replace text.
 - [datasette-enrichments-opencage](https://github.com/datasette/datasette-enrichments-opencage) converts addresses to latitude and longitude. You’ll need an OpenCage API key.
