@@ -7,7 +7,7 @@ An **enrichment** is a bulk operation that can by applied to a set of rows from 
 Potential use-cases for enrichments include:
 
 - Geocoding an address and populating a latitude and longitude column
-- Executing a template to generate output based on the values in each row
+- Extracting parts of a product code into separate columns using regular expressions with [datasette-enrichments-re2](https://github.com/datasette/datasette-enrichments-re2)
 - Fetching data from a URL and populating a column with the result
 - Executing OCR against a linked image or PDF file
 
