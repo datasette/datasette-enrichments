@@ -17,6 +17,7 @@ from datasette.plugins import pm
 from markupsafe import Markup, escape
 from . import views
 from .activity import Activity, BatchActivity, CREATE_ACTIVITY_TABLE_SQL, current_batch
+from .permissions import can_enrich, jobs_filter
 from .preview import Preview as Preview
 from .preview import preview_view
 from wtforms import PasswordField
@@ -634,14 +635,20 @@ def extra_css_urls(datasette, view_name, template):
     return [datasette.static("dialog.css", plugin="datasette-enrichments")]
 
 
+async def _job_count(datasette, actor, database, table=None):
+    db = datasette.get_database(database)
+    if not await db.table_exists("_enrichment_jobs"):
+        return 0
+    where, params = await jobs_filter(datasette, actor, database, table)
+    return (
+        await db.execute(f"select count(*) from _enrichment_jobs where {where}", params)
+    ).single_value()
+
+
 @hookimpl
 def table_actions(datasette, actor, database, table, request):
     async def inner():
-        if await datasette.allowed(
-            action="enrichments",
-            actor=actor,
-            resource=DatabaseResource(database),
-        ):
+        if await can_enrich(datasette, actor, database, table):
             items = [
                 {
                     "href": datasette.urls.path(
@@ -659,28 +666,21 @@ def table_actions(datasette, actor, database, table, request):
                     "description": "Run a data cleaning operation against every selected row",
                 }
             ]
-            db = datasette.get_database(database)
-            if await db.table_exists("_enrichment_jobs"):
-                job_count = (
-                    await db.execute(
-                        "select count(*) from _enrichment_jobs where database_name = ? and table_name = ?",
-                        (database, table),
-                    )
-                ).single_value()
-                if job_count:
-                    items.append(
-                        {
-                            "href": datasette.urls.path(
-                                "/-/enrich/{}/-/jobs?table={}".format(
-                                    database, quote(table)
-                                ),
+            job_count = await _job_count(datasette, actor, database, table)
+            if job_count:
+                items.append(
+                    {
+                        "href": datasette.urls.path(
+                            "/-/enrich/{}/-/jobs?table={}".format(
+                                database, quote(table)
                             ),
-                            "label": "Enrichment jobs",
-                            "description": "View and manage {} enrichment job{} for this table".format(
-                                job_count, "s" if job_count != 1 else ""
-                            ),
-                        }
-                    )
+                        ),
+                        "label": "Enrichment jobs",
+                        "description": "View and manage {} enrichment job{} for this table".format(
+                            job_count, "s" if job_count != 1 else ""
+                        ),
+                    }
+                )
 
             return items
 
@@ -690,22 +690,9 @@ def table_actions(datasette, actor, database, table, request):
 @hookimpl
 def database_actions(datasette, actor, database):
     async def inner():
-        if await datasette.allowed(
-            action="enrichments",
-            actor=actor,
-            resource=DatabaseResource(database),
-        ):
-            db = datasette.get_database(database)
-            if await db.table_exists("_enrichment_jobs"):
-                job_count = (
-                    await db.execute(
-                        "select count(*) from _enrichment_jobs where database_name = ?",
-                        (database,),
-                    )
-                ).single_value()
-                if not job_count:
-                    return
-            else:
+        if await can_enrich(datasette, actor, database):
+            job_count = await _job_count(datasette, actor, database)
+            if not job_count:
                 return
             return [
                 {
@@ -725,11 +712,7 @@ def database_actions(datasette, actor, database):
 @hookimpl
 def row_actions(datasette, database, table, actor, row):
     async def inner():
-        if await datasette.allowed(
-            action="enrichments",
-            actor=actor,
-            resource=DatabaseResource(database),
-        ):
+        if await can_enrich(datasette, actor, database, table):
             # query_string to select row based on its primary keys
             db = datasette.get_database(database)
             pks = await db.primary_keys(table)
@@ -764,10 +747,8 @@ def row_actions(datasette, database, table, actor, row):
 def top_table(datasette, request, database, table):
     async def inner():
         db = datasette.get_database(database)
-        if not await db.table_exists("_enrichment_jobs") or not await datasette.allowed(
-            action="enrichments",
-            actor=request.actor,
-            resource=DatabaseResource(database),
+        if not await db.table_exists("_enrichment_jobs") or not await can_enrich(
+            datasette, request.actor, database, table
         ):
             return
 
@@ -851,5 +832,6 @@ def register_actions(datasette):
             name="enrichments",
             description="Enrich data in tables",
             resource_class=DatabaseResource,
+            also_requires="view-database",
         )
     ]

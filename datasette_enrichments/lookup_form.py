@@ -3,46 +3,25 @@
 from collections import Counter
 
 from datasette import Forbidden, Response
-from datasette.resources import DatabaseResource, TableResource
+from datasette.resources import TableResource
 from datasette.utils import escape_sqlite, tilde_decode
 from wtforms import Form, SelectField, StringField
 from wtforms.validators import ValidationError
 
 from .lookup import lookup_matches, validate_lookup
+from .permissions import visible_tables
 from .preview import sample_rows
 from .views import check_permissions
 
 
-async def _check_source(datasette, db, table, actor):
-    if not await datasette.allowed(
-        action="view-database", actor=actor, resource=DatabaseResource(db.name)
-    ) or not await datasette.allowed(
-        action="view-table", actor=actor, resource=TableResource(db.name, table)
-    ):
-        raise Forbidden("Permission denied for this table")
-
-
 async def _targets(datasette, db, table, actor):
     """Only show permitted tables with one declared primary key."""
-    permitted = set()
-    token = None
-    while True:
-        page = await datasette.allowed_resources(
-            "view-table", actor, parent=db.name, limit=1000, next=token
-        )
-        permitted.update(resource.child for resource in page.resources)
-        token = page.next
-        if not token:
-            break
-    names = permitted.intersection(await db.table_names())
-    names.difference_update(await db.hidden_table_names())
+    names = await visible_tables(datasette, actor, db)
     names.discard(table)
 
     def inspect(conn):
         result = {}
         for name in sorted(names, key=str.lower):
-            if name.startswith(("_enrichment_", "sqlite_")):
-                continue
             info = conn.execute(f"pragma table_info({escape_sqlite(name)})").fetchall()
             pks = [col[1] for col in info if col[5]]
             if len(pks) == 1:
@@ -63,7 +42,6 @@ async def _targets(datasette, db, table, actor):
 
 async def lookup_form(datasette, db, table, request, post_vars):
     actor = request.actor if request else None
-    await _check_source(datasette, db, table, actor)
     targets = await _targets(datasette, db, table, actor)
     columns = await db.table_columns(table)
     pks = await db.primary_keys(table)
@@ -121,11 +99,10 @@ async def preview(datasette, request):
     """Serve the original lookup-specific response for older clients."""
     database = request.url_vars["database"]
     table = tilde_decode(request.url_vars["table"])
-    await check_permissions(datasette, request, database)
+    await check_permissions(datasette, request, database, table)
     if request.method != "POST":
         return Response.json({"error": "POST required"}, status=405)
     db = datasette.get_database(database)
-    await _check_source(datasette, db, table, request.actor)
     config = await request.post_vars()
     try:
         rows = await sample_rows(datasette, request, database, table, 100)

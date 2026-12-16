@@ -4,7 +4,6 @@ import dataclasses
 import math
 
 from datasette import Forbidden, NotFound, Response
-from datasette.resources import DatabaseResource, TableResource
 from datasette.utils import async_call_with_supported_arguments, tilde_decode
 from wtforms import SelectField
 
@@ -131,17 +130,9 @@ async def preview_view(datasette, request):
 
     database = request.url_vars["database"]
     table = tilde_decode(request.url_vars["table"])
-    await check_permissions(datasette, request, database)
+    await check_permissions(datasette, request, database, table)
     if request.method != "POST":
         return Response.json({"error": "POST required"}, status=405)
-    await datasette.ensure_permission(
-        action="view-database", actor=request.actor, resource=DatabaseResource(database)
-    )
-    await datasette.ensure_permission(
-        action="view-table",
-        actor=request.actor,
-        resource=TableResource(database, table),
-    )
     enrichment = (await get_enrichments(datasette)).get(request.url_vars["enrichment"])
     if not callable(getattr(enrichment, "preview_batch", None)):
         raise NotFound("This enrichment does not offer a preview.")

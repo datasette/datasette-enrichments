@@ -1,5 +1,5 @@
 from datasette import Response, NotFound, Forbidden
-from datasette.resources import DatabaseResource, TableResource
+from datasette.resources import TableResource
 from datasette.utils import (
     async_call_with_supported_arguments,
     MultiParams,
@@ -9,15 +9,12 @@ import json
 import urllib.parse
 
 from .activity import Activity
+from .permissions import can_enrich, jobs_filter
 from .utils import shareable_field
 
 
-async def check_permissions(datasette, request, database):
-    if not await datasette.allowed(
-        action="enrichments",
-        actor=request.actor,
-        resource=DatabaseResource(database),
-    ):
+async def check_permissions(datasette, request, database, table=None):
+    if not await can_enrich(datasette, request.actor, database, table):
         raise Forbidden("Permission denied for enrichments")
 
 
@@ -30,9 +27,8 @@ async def render_page(datasette, request, templates, **context):
     )
 
 
-async def job_view(datasette, request):
-    from . import get_enrichments, ms_since_2025_to_datetime
-
+async def _job_for_request(datasette, request, *, include_activity=False):
+    """Authorize the job using its stored source table, including on status changes."""
     job_id = request.url_vars["job_id"]
     database = request.url_vars["database"]
     await check_permissions(datasette, request, database)
@@ -41,7 +37,7 @@ async def job_view(datasette, request):
     if not await db.table_exists("_enrichment_jobs"):
         raise NotFound("Job not found")
 
-    has_activity = await db.table_exists("_enrichment_activity")
+    has_activity = include_activity and await db.table_exists("_enrichment_activity")
     job = (
         await db.execute(
             f"""select j.*, {"a.data" if has_activity else "null"} as activity
@@ -53,7 +49,20 @@ async def job_view(datasette, request):
     ).first()
     if not job:
         raise NotFound("Job not found")
+    await datasette.ensure_permission(
+        action="view-table",
+        actor=request.actor,
+        resource=TableResource(database, job["table_name"]),
+    )
+    return db, dict(job)
 
+
+async def job_view(datasette, request):
+    from . import get_enrichments, ms_since_2025_to_datetime
+
+    db, job = await _job_for_request(datasette, request, include_activity=True)
+    database = db.name
+    job_id = job["id"]
     enrichments = await get_enrichments(datasette)
     enrichment = enrichments.get(
         job["enrichment"]
@@ -75,7 +84,6 @@ async def job_view(datasette, request):
                 }
             )
 
-    job = dict(job)
     config = json.loads(job["config"] or "{}")
     for key in ("enrichment_secret", "api_key", "api_token"):
         config.pop(key, None)
@@ -83,11 +91,7 @@ async def job_view(datasette, request):
     # only send new lines, with the same cap as the table progress bar.
     activity = []
     saved = job.pop("activity")
-    if saved and await datasette.allowed(
-        action="view-table",
-        actor=request.actor,
-        resource=TableResource(database, job["table_name"]),
-    ):
+    if saved:
         archive = Activity(saved)
         if refreshing:
             try:
@@ -131,7 +135,7 @@ async def table_progress(datasette, request, database, table, cursors=None):
                {"a.data" if has_activity else "null"} as activity
         from _enrichment_jobs
         {"left join _enrichment_activity a on a.job_id = id" if has_activity else ""}
-        where database_name = ? and table_name = ? and {where}
+        where database_name = ? and table_name = ? collate nocase and {where}
         order by id desc
         """,
         params,
@@ -162,43 +166,34 @@ async def list_jobs_view(datasette, request):
     from . import get_enrichments
 
     database = request.url_vars["database"]
-    await check_permissions(datasette, request, database)
+    table = request.args.get("table") or None
+    await check_permissions(datasette, request, database, table)
     db = datasette.get_database(database)
-    where = ["database_name = :database_name"]
-    params = {"database_name": database}
-    table = request.args.get("table")
-    if table:
-        where.append("table_name = :table_name")
-        params["table_name"] = table
-        if "_progress" in request.args:
-            await datasette.ensure_permission(
-                action="view-table",
-                actor=request.actor,
-                resource=TableResource(database, table),
-            )
-            try:
-                cursors = {}
-                for item in request.args["_progress"].split(","):
-                    job_id, seq = map(int, item.split(":"))
-                    if not (0 < job_id < 2**63 and seq >= 0):
-                        raise ValueError
-                    cursors[job_id] = seq
-                if len(cursors) > 100:
+    if table and "_progress" in request.args:
+        try:
+            cursors = {}
+            for item in request.args["_progress"].split(","):
+                job_id, seq = map(int, item.split(":"))
+                if not (0 < job_id < 2**63 and seq >= 0):
                     raise ValueError
-            except ValueError:
-                return Response("Invalid progress cursor", status=400)
-            if not await db.table_exists("_enrichment_jobs"):
-                raise NotFound("Job not found")
-            return Response.html(
-                await table_progress(datasette, request, database, table, cursors),
-                headers={"Cache-Control": "no-store"},
-            )
-    sql = """
-        select id, enrichment, table_name, status, started_at, row_count, done_count, error_count
-        from _enrichment_jobs where {} order by id desc
-    """.format(" and ".join(where))
+                cursors[job_id] = seq
+            if len(cursors) > 100:
+                raise ValueError
+        except ValueError:
+            return Response("Invalid progress cursor", status=400)
+        if not await db.table_exists("_enrichment_jobs"):
+            raise NotFound("Job not found")
+        return Response.html(
+            await table_progress(datasette, request, database, table, cursors),
+            headers={"Cache-Control": "no-store"},
+        )
     if await db.table_exists("_enrichment_jobs"):
-        jobs = [dict(row) for row in (await db.execute(sql, params)).rows]
+        where, params = await jobs_filter(datasette, request.actor, database, table)
+        sql = f"""
+            select id, enrichment, table_name, status, started_at, row_count, done_count, error_count
+            from _enrichment_jobs where {where} order by id desc
+        """
+        jobs = [dict(row) for row in await db.execute(sql, params)]
     else:
         jobs = []
     return await render_page(
@@ -253,7 +248,9 @@ async def filtered_rows(datasette, database, table, request):
         + "?"
         + urllib.parse.urlencode(params)
     )
-    response = await datasette.client.get(url, skip_permission_checks=True)
+    response = await datasette.client.get(url, actor=request.actor)
+    if response.status_code in (401, 403):
+        raise Forbidden("Permission denied for this selection")
     response.raise_for_status()
     return response.json()
 
@@ -273,7 +270,7 @@ async def enrichment_view(datasette, request):
     table = tilde_decode(request.url_vars["table"])
     slug = request.url_vars["enrichment"]
 
-    await check_permissions(datasette, request, database)
+    await check_permissions(datasette, request, database, table)
 
     enrichments = await get_enrichments(datasette)
     enrichment = enrichments.get(slug)
@@ -320,7 +317,7 @@ async def enrichment_picker(datasette, request):
     database = request.url_vars["database"]
     table = tilde_decode(request.url_vars["table"])
 
-    await check_permissions(datasette, request, database)
+    await check_permissions(datasette, request, database, table)
 
     enrichments = await get_enrichments(datasette)
     filtered_data = await filtered_rows(datasette, database, table, request)
@@ -401,19 +398,11 @@ async def enrich_data_post(datasette, request, enrichment, filtered_data, form):
 
 
 async def job_progress_view(datasette, request):
-    from . import get_enrichments, ensure_tables
+    from . import get_enrichments
 
-    job_id = request.url_vars["job_id"]
-    database = request.url_vars["database"]
-    db = datasette.get_database(database)
-    await ensure_tables(db)
-    job = dict(
-        (
-            await db.execute("select * from _enrichment_jobs where id = ?", (job_id,))
-        ).first()
-    )
-    if not job:
-        raise NotFound("Job not found")
+    db, job = await _job_for_request(datasette, request)
+    database = db.name
+    job_id = job["id"]
     enrichments = await get_enrichments(datasette)
     enrichment = enrichments.get(job["enrichment"])
     title = "Job {}: {}".format(
@@ -497,12 +486,11 @@ async def cancel_job(db, job_id, message):
 
 
 async def update_job_status_view(datasette, request, action):
-    await check_permissions(datasette, request, request.url_vars["database"])
-    db = datasette.get_database(request.url_vars["database"])
+    db, job = await _job_for_request(datasette, request)
     message = ""
     if request.actor and request.actor.get("id"):
         message = "by {}".format(request.actor.get("id"))
-    job_id = int(request.url_vars["job_id"])
+    job_id = job["id"]
     if request.method != "POST":
         return Response("POST required", status=400)
     try:

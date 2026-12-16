@@ -5,13 +5,13 @@ import re
 from urllib.parse import urlencode
 
 from datasette import Forbidden
-from datasette.resources import DatabaseResource, TableResource
 from datasette.utils import async_call_with_supported_arguments, tilde_encode
 from datasette.utils.asgi import Request
 from datasette_agent.tools import AgentTool
 from markupsafe import Markup
 
 from . import get_enrichments
+from .permissions import can_enrich
 from .utils import shareable_field
 
 
@@ -65,15 +65,7 @@ async def _target(datasette, actor, database, table):
     if (
         db is None
         or database == "_internal"
-        or not await datasette.allowed(
-            action="enrichments", actor=actor, resource=DatabaseResource(database)
-        )
-        or not await datasette.allowed(
-            action="view-database", actor=actor, resource=DatabaseResource(database)
-        )
-        or not await datasette.allowed(
-            action="view-table", actor=actor, resource=TableResource(database, table)
-        )
+        or not await can_enrich(datasette, actor, database, table)
         or not db.is_mutable
         or not await db.table_exists(table)
     ):
