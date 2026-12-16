@@ -70,6 +70,28 @@ dialog.enrichment-dialog {
   font-weight: 400;
 }
 
+/* Prevent iOS focus zoom, including in editors with plugin-specific fonts. */
+.enrichment-form
+  :is(
+    input:not(
+      [type="checkbox"],
+      [type="radio"],
+      [type="hidden"],
+      [type="submit"],
+      [type="button"],
+      [type="reset"],
+      [type="file"],
+      [type="image"],
+      [type="range"],
+      [type="color"]
+    ),
+    textarea,
+    select,
+    [contenteditable="true"]
+  ) {
+  font-size: 16px !important;
+}
+
 .enrichment-dialog .config-form {
   display: grid;
   gap: 6px;
@@ -110,9 +132,8 @@ dialog.enrichment-dialog {
   display: block;
   min-height: 7em;
   resize: vertical;
-  font:
-    0.85rem/1.45 ui-monospace,
-    monospace;
+  font-family: ui-monospace, monospace;
+  line-height: 1.45;
 }
 
 .enrichment-dialog .field :is(input, textarea, select):focus {

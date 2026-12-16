@@ -55,6 +55,27 @@ async def test_enrichment_link(page, datasette):
     await expect(page).to_have_url(TABLE)
 
 
+@pytest.mark.parametrize(
+    "url",
+    [TABLE + "#enrich/secretreplace", "http://localhost/-/enrich/data/t/secretreplace"],
+)
+async def test_mobile_field_sizes(page, monkeypatch, url):
+    monkeypatch.delenv("DATASETTE_SECRETS_STRING_SECRET", raising=False)
+    await page.set_viewport_size({"width": 390, "height": 844})
+    await page.goto(url)
+    form = page.locator("form.enrichment-form")
+    await expect(form.locator('input[type="password"]')).to_be_visible()
+    for selector in ('input[type="text"]', 'input[type="password"]', "select"):
+        await expect(form.locator(selector)).to_have_css("font-size", "16px")
+    # Plugins can create additional editors after the form has loaded.
+    await form.evaluate("""form => {
+        const editor = document.createElement('textarea');
+        editor.style.font = '13px monospace';
+        form.append(editor);
+    }""")
+    await expect(form.locator("textarea")).to_have_css("font-size", "16px")
+
+
 async def test_enrichment_history(page):
     table = TABLE + "?id=1"
     await page.goto(table)

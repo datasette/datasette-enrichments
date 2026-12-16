@@ -5,12 +5,19 @@
 {% endblock %}
 
 {% block extra_head %}
+<link rel="stylesheet" href="{{ static('dialog.css', plugin='datasette-enrichments') }}">
 <style type="text/css">
 .config-form {
   display: grid;
   grid-template-columns: minmax(auto, 12em) 1fr;
   grid-gap: 5px;
   max-width: 800px;
+}
+
+@media (max-width: 560px) {
+  .config-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .config-form .label label {
@@ -58,7 +65,7 @@
 
 {% block above_form %}{% endblock %}
 
-<form {% if dialog %}id="enrichment-form"{% else %}class="core"{% endif %} action="{{ request.full_path }}" method="POST">
+<form class="enrichment-form{% if not dialog %} core{% endif %}" {% if dialog %}id="enrichment-form"{% endif %} action="{{ request.full_path }}" method="POST">
   {% if enrichment_form %}
     <div class="config-form">
       {% for field in enrichment_form %}
