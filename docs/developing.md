@@ -240,13 +240,13 @@ Return `None` to hide the panel while a required setting is empty. Raise `ValueE
 
 #### Inputs and limits
 
-The method can request any subset of `rows`, `pks`, `config`, `db`, `table`, `datasette`, `request` and `actor_id` by name. There is no job ID. The first five matching rows are supplied as dictionaries, using the same filters and column names as `enrich_batch()`. Interactive sorting, pagination and column selection are ignored. `pks` is a list of key column names or `["rowid"]`. Set `preview_sample_size` on the class to sample more or fewer rows, up to 100.
+Previews run automatically when a form opens or changes. Keep them fast and read-only. Avoid paid requests and unbounded computation. Check the actor’s permissions before reading other tables.
 
-`config` contains the current public WTForms field values, including repeated choices. Core binds the form and checks select choices without calling `form.validate()`. A field such as an output name can still be blank. Passwords, hidden controls, file inputs and enrichment secrets are excluded. Check the inputs you need and share read-only conversion functions between the preview and the job.
+Request any of `rows`, `pks`, `config`, `db`, `table`, `datasette`, `request` and `actor_id` by name.
 
-The preview runs automatically on opening a form, including a prefilled link, and after edits. Keep it fast and read-only. Never write data, make paid requests or run an unbounded user program here. A plugin that calls an external service could preview the prompt it would send. The method runs inside the Datasette process and the plugin is responsible for avoiding side effects. Check the requesting actor’s permissions before reading additional tables. Core checks the source table and the `enrichments` permission and never calls `initialize()`, `enrich_batch()` or `finalize()` for a preview.
-
-The browser displays up to 10 output rows, 12 columns and 500 characters per cell. For potentially large expansions, compute a summary and return at most 11 rows so the UI can indicate that more results exist. Keep the summary specific to the sample.
+- `rows` contains the first five matching rows as dictionaries. Set `preview_sample_size` to sample up to 100.
+- `config` contains public form values without full validation. Fields may be blank. Secrets are excluded.
+- The preview displays up to 10 output rows, 12 columns and 500 characters per cell.
 
 ### Documenting an enrichment for Datasette Agent
 
