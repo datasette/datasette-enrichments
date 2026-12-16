@@ -1,4 +1,4 @@
-{% import "_enrichment_job.html" as ui %}
+{% import "_enrichment_job.html" as ui with context %}
 <section class="enrichment-progress" aria-label="Enrichment progress">
   {% for job in jobs %}
     {% set enrichment = enrichments.get(job.enrichment) %}

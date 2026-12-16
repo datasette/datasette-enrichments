@@ -1,5 +1,5 @@
 {% extends "enrichment_dialog.html" if dialog else "base.html" %}
-{% import "_enrichment_job.html" as ui %}
+{% import "_enrichment_job.html" as ui with context %}
 {% set jobs_path = urls.path("/-/enrich/" ~ database ~ "/-/jobs") %}
 {% set table_path = urls.table(database, table) %}
 
@@ -21,9 +21,6 @@
       </div>
       <div class="enrichment-job-progress">
         {{ ui.rows(job, detail=true) }}
-        {% if job.error_count %}
-          <a href="{{ urls.table(database, '_enrichment_errors') }}?_sort_desc=id&amp;job_id={{ job.id }}">View errors</a>
-        {% endif %}
       </div>
       {% if job.status in ("running", "paused", "pending") %}
         <div class="enrichment-job-actions">

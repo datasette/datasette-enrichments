@@ -144,6 +144,33 @@ async def test_enrichment_jobs(page, datasette):
         await expect(menu).to_be_focused()
 
 
+async def test_job_error_count_links(page, datasette):
+    await datasette.client.post(
+        "/-/enrich/data/has_50_rows/haserrors", actor={"id": "root"}
+    )
+    await wait_for_job(datasette, 1, "data", timeout=3)
+    await page.goto(DATABASE + "/has_50_rows?_enrichment_job=1")
+    errors = "/data/_enrichment_errors?_sort_desc=id&job_id=1"
+
+    async def check_count(container):
+        link = container.get_by_role("link", name="10 errors", exact=True)
+        await expect(link).to_have_attribute("href", errors)
+        await expect(link).to_have_css("color", "rgb(170, 41, 33)")
+        await expect(link).to_have_css("text-decoration-line", "underline")
+        return link
+
+    panel = page.locator(".enrichment-progress")
+    await check_count(panel)
+    await panel.get_by_role("link", name="View job").click()
+    await check_count(page.locator(".enrichment-job-detail"))
+    await page.get_by_role("button", name="Back", exact=True).click()
+    link = await check_count(page.locator(".enrichment-job-list"))
+    await link.click()
+    await expect(page).to_have_url("http://localhost" + errors)
+    # Each logged error record covers two failed rows.
+    await expect(page.locator("table.rows-and-columns tbody tr")).to_have_count(5)
+
+
 async def test_live_job_cursor(page, datasette):
     await datasette.client.post(
         "/-/enrich/data/has_50_rows/queue", actor={"id": "root"}

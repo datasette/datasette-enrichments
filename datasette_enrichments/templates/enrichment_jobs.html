@@ -1,5 +1,5 @@
 {% extends "enrichment_dialog.html" if dialog else "base.html" %}
-{% import "_enrichment_job.html" as ui %}
+{% import "_enrichment_job.html" as ui with context %}
 
 {% block crumbs %}
 {{ crumbs.nav(request=request, database=database, table=table) }}
@@ -26,11 +26,11 @@
               {% if not table %}<code>{{ job.table_name }}</code> · {% endif %}
               <time datetime="{{ job.started_at|replace(' ', 'T') }}Z">{{ job.started_at }} UTC</time>
             </span>
-            <span class="enrichment-job-state" data-job-id="{{ job.id }}">
-              {{ ui.status(job) }}
-              {{ ui.rows(job) }}
-            </span>
           </a>
+          <span class="enrichment-job-state" data-job-id="{{ job.id }}">
+            {{ ui.status(job) }}
+            {{ ui.rows(job) }}
+          </span>
         </li>
       {% endfor %}
     </ol>
