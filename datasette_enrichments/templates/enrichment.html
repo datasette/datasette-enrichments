@@ -65,7 +65,7 @@
         <div class="label{% if field.errors %} errors{% endif %}">
           {{ field.label }}
         </div>
-        <div class="field{% if field.errors %} errors{% endif %}">
+        <div class="field{% if dialog and field.widget.multiple is false %} select-wrapper{% endif %}{% if field.errors %} errors{% endif %}">
           {{ field }}
           {% if field.errors %}
             <ul class="errors" role="alert">

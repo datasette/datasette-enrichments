@@ -93,9 +93,21 @@ dialog.enrichment-dialog {
   padding: 8px 10px;
   border: 1px solid #bccde1;
   border-radius: 5px;
-  background: var(--card);
+  background-color: var(--card);
   color: var(--ink);
   font: inherit;
+}
+
+/* Keep Datasette's filter chevron, with room for long option labels. */
+.enrichment-dialog .field.select-wrapper {
+  width: 100%;
+}
+
+.enrichment-dialog .field.select-wrapper select {
+  height: auto;
+  padding-right: 32px;
+  text-overflow: ellipsis;
+  box-shadow: none;
 }
 
 .enrichment-dialog .field textarea {

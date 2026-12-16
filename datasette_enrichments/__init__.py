@@ -544,7 +544,7 @@ def extra_js_urls(datasette, view_name):
         return []
     return [
         {
-            "url": datasette.urls.static_plugins("datasette-enrichments", "dialog.js"),
+            "url": datasette.static("dialog.js", plugin="datasette-enrichments"),
             "module": True,
         }
     ]
@@ -554,7 +554,7 @@ def extra_js_urls(datasette, view_name):
 def extra_css_urls(datasette, view_name):
     if view_name not in ("table", "row"):
         return []
-    return [datasette.urls.static_plugins("datasette-enrichments", "dialog.css")]
+    return [datasette.static("dialog.css", plugin="datasette-enrichments")]
 
 
 @hookimpl
