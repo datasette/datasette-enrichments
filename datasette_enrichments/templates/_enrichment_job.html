@@ -1,0 +1,30 @@
+{% macro status(job, job_url=none) %}
+{% if job.status == 'cancelled' and job_url %}
+<a class="enrichment-status" data-status="cancelled" href="{{ job_url }}">Cancelled · See why</a>
+{% else %}
+<span class="enrichment-status" data-status="{{ job.status }}">{{ job.status|capitalize }}</span>
+{% endif %}
+{% endmacro %}
+
+{% macro activity_lines(entries) %}
+  {% for entry in entries %}
+  <li data-seq="{{ entry.seq }}"{% if entry.error %} class="activity-error"{% endif %}>
+    <span class="activity-key" title="{{ entry.key }}">#{{ entry.key }}</span>
+    <span class="activity-message" title="{{ entry.message }}">{{ entry.message }}</span>
+  </li>
+  {% endfor %}
+{% endmacro %}
+
+{% macro rows(job, detail=false) %}
+{% set done = job.done_count or 0 %}
+{% set total = job.row_count or 0 %}
+{% set percent = ([100, (100 * done / total)|int]|min) if total else 0 %}
+<span class="enrichment-rows">
+  {% if detail or job.status != "finished" or done != total %}{{ "{:,}".format(done) }} of {% endif %}{{ "{:,}".format(total) }} row{% if total != 1 %}s{% endif %}{% if detail or job.status != "finished" or done != total %} processed{% endif %}
+  {% if job.error_count %}
+    · <a class="enrichment-errors" href="{{ urls.table(database, '_enrichment_errors') }}?_sort_desc=id&amp;job_id={{ job.id }}">{{ "{:,}".format(job.error_count) }} error{% if job.error_count != 1 %}s{% endif %}</a>
+  {% endif %}
+</span>
+<span class="enrichment-percent">{{ percent }}%</span>
+  <progress aria-label="Rows processed" aria-valuenow="{{ percent }}" value="{{ done }}" max="{{ total or 1 }}">{{ percent }}%</progress>
+{% endmacro %}

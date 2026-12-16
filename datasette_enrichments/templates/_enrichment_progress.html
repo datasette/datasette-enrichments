@@ -1,0 +1,27 @@
+{% import "_enrichment_job.html" as ui with context %}
+<section class="enrichment-progress" aria-label="Enrichment progress">
+  {% for job in jobs %}
+    {% set enrichment = enrichments.get(job.enrichment) %}
+    {% set job_url = urls.path('/-/enrich/' ~ database ~ '/-/jobs/' ~ job.id) %}
+    <div class="enrichment-panel">
+      <div class="enrichment-panel-heading">
+        <strong>{{ enrichment.name if enrichment else job.enrichment }}</strong>
+        <span class="enrichment-job-id">Job #{{ job.id }}</span>
+        <a href="{{ job_url }}">View job</a>
+      </div>
+      <div data-job-id="{{ job.id }}">
+        {{ ui.status(job, job_url) }}
+        {{ ui.rows(job, detail=true) }}
+      </div>
+      {% set active = job.status in ("pending", "running", "paused") %}
+      {% if active or job.recent %}
+      <details class="enrichment-activity" data-through="{{ job.done_count or 0 }}"{% if active %} open{% endif %}{% if not job.recent %} hidden{% endif %}>
+        <summary><span class="show-log">Show log</span><span class="hide-log">Hide log</span></summary>
+        <ol class="activity-lines" aria-label="Recent row activity" aria-live="off">
+          {{ ui.activity_lines(job.recent) }}
+        </ol>
+      </details>
+      {% endif %}
+    </div>
+  {% endfor %}
+</section>

@@ -1,134 +1,73 @@
-{% extends "base.html" %}
+{% extends "enrichment_dialog.html" if dialog else "base.html" %}
+{% import "_enrichment_job.html" as ui with context %}
+{% set jobs_path = urls.path("/-/enrich/" ~ database ~ "/-/jobs") %}
+{% set table_path = urls.table(database, table) %}
 
 {% block crumbs %}
-<p class="crumbs">
-  <a href="{{ urls.instance() }}">home</a>
-    /
-  <a href="{{ urls.database(job.database_name) }}">{{ job.database_name }}</a>
-    /
-  <a href="{{ urls.path("/-/enrich/" + job.database_name + "/-/jobs") }}">enrichment jobs</a>
-</p>
+<p class="crumbs"><a href="{{ urls.instance() }}">home</a> / <a href="{{ urls.database(database) }}">{{ database }}</a> / <a href="{{ jobs_path }}">enrichment jobs</a></p>
 {% endblock %}
 
-{% block title %}Enrichment run against {{ job.database_name }}/{{ job.table_name }} (ID={{ job.id }}){% endblock %}
-
-{% block extra_head %}
-<style type="text/css">
-.enrichments dt {
-  font-weight: bold;
-}
-.enrichments dd {
-  text-indent: 1em;
-}
-</style>  
-{% endblock %}
+{% block title %}Enrichment job #{{ job.id }} for {{ table }}{% endblock %}
+{% block dialog_title %}Enrichment job #{{ job.id }}{% endblock %}
 
 {% block content %}
-
-<h1>Enrichment run against <a href="{{ urls.table(job.database_name, job.table_name )}}">{{ job.database_name }}/{{ job.table_name }}</a> (ID={{ job.id }})</h1>
-
-{% if enrichment %}
-  <p>Ran <strong>{{ enrichment.name }}</strong> at {{ job.started_at }}, status is <strong>{{ job.status }}</strong>.
-  {% if job.error_count %}
-    <a href="{{ urls.table(job.database_name, "_enrichment_errors") }}?_sort_desc=id&amp;job_id={{ job.id }}">{{ job.error_count }} error{% if job.error_count != 1 %}s{% endif %}</a>
-  {% endif %}
-  </p>
-{% endif %}
-
-<!-- Pause, Resume, Cancel buttons -->
-<p>
-{% if job.status == "running" %}
-  <form style="display: inline-block;" action="{{ urls.path("/-/enrich/") }}{{ job.database_name }}/-/jobs/{{ job.id }}/pause" method="post">
-    <input type="submit" class="core" value="Pause">
-    </form>
-    <form style="display: inline-block;" action="{{ urls.path("/-/enrich/") }}{{ job.database_name }}/-/jobs/{{ job.id }}/cancel" method="post">
-    <input type="submit" class="core" value="Cancel">
-    </form>
-  {% elif job.status == "paused" %}
-    <form style="display: inline-block;" action="{{ urls.path("/-/enrich/") }}{{ job.database_name }}/-/jobs/{{ job.id }}/resume" method="post">
-    <input type="submit" class="core" value="Resume">
-    </form>
-    <form style="display: inline-block;" action="{{ urls.path("/-/enrich/") }}{{ job.database_name }}/-/jobs/{{ job.id }}/cancel" method="post">
-    <input type="submit" class="core" value="Cancel">
-    </form>
-{% endif %}
-</p>
-
-<job-progress{% if job.status != "running" %} poll-interval="5000"{% endif %} api-url="{{ urls.path("/-/enrichment-jobs/" + job.database_name) }}/{{ job.id }}" hide-title="1"></job-progress>
-
-<style>
-dt {
-  font-weight: bold;
-}
-dd {
-  text-indent: 1em;
-}
-dd dl {
-  margin-left: 1em;
-}
-.twocols {
-  display: flex;
-  gap: 2rem;
-  margin-top: 1rem;
-}
-.twocols > dl {
-  flex: 1;
-}
-</style>
-
-<div class="twocols">
-
-<dl>
-  <dt>id</dt>
-  <dd>{{ job.id }}</dd>
-  <dt>status</dt>
-  <dd>{{ job.status }}</dd>
-  <dt>enrichment</dt>
-  <dd>{{ job.enrichment }}</dd>
-  <dt>database_name</dt>
-  <dd>{{ job.database_name }}</dd>
-  <dt>table_name</dt>
-  <dd>{{ job.table_name }}</dd>
-  <dt>filter_querystring</dt>
-  <dd><a href="{{ urls.table(job.database_name, job.table_name )}}?{{ job.filter_querystring }}">{{ job.filter_querystring }}</a></dd>
-  <dt>config</dt>
-  <dd>
-    <ul>
-      {% for key, value in config.items() %}
-        <li><strong>{{ key }}</strong>: {{ value }}</li>
-      {% endfor %}
-    </ul>
-  </dd>
-  <dt>started_at</dt>
-  <dd>{{ job.started_at }}</dd>
-  <dt>finished_at</dt>
-  <dd>{{ job.finished_at }}</dd>
-  <dt>cancel_reason</dt>
-  <dd>{{ job.cancel_reason }}</dd>
-  <dt>next_cursor</dt>
-  <dd>{{ job.next_cursor }}</dd>
-  <dt>row_count</dt>
-  <dd>{{ job.row_count }}</dd>
-  <dt>error_count</dt>
-  <dd>{% if job.error_count %}<a href="{{ urls.table(job.database_name, "_enrichment_errors") }}?_sort_desc=id&amp;job_id={{ job.id }}">{{ job.error_count }}</a>{% else %}0{% endif %}</dd>
-  <dt>done_count</dt>
-  <dd>{{ job.done_count }}</dd>
-  <dt>actor_id</dt>
-  <dd>{{ job.actor_id }}</dd>
-</dl>
-
-{% if messages %}
-<dl>
-  {% for message in messages %}
-    <dt>{{ message.timestamp.isoformat().split('.')[0] }}</dt>
-    <dd>{{ message.message }}</dd>
-  {% endfor %}
-</dl>
-{% endif %}
+<div class="enrichment-jobs">
+  {% if not dialog %}<h1>Enrichment job #{{ job.id }}</h1>{% endif %}
+  <div class="enrichment-job-detail">
+    <div data-job-id="{{ job.id }}">
+      <div class="enrichment-job-heading">
+        <h2>{{ enrichment.name if enrichment else job.enrichment }}</h2>
+        {{ ui.status(job) }}
+      </div>
+      <div class="enrichment-job-progress">
+        {{ ui.rows(job, detail=true) }}
+      </div>
+      {% if job.status in ("running", "paused", "pending") %}
+        <div class="enrichment-job-actions">
+          {% for action in ("pause", "resume", "cancel") %}
+            {% if action == "cancel" or (action == "pause" and job.status == "running") or (action == "resume" and job.status == "paused" and enrichment) %}
+              <form action="{{ jobs_path }}/{{ job.id }}/{{ action }}" method="post">
+                <button type="submit" class="modal-btn modal-btn-ghost" data-action="{{ action }}">{{ action|capitalize }} job</button>
+              </form>
+            {% endif %}
+          {% endfor %}
+        </div>
+      {% endif %}
+      {% if activity %}
+        <details class="enrichment-history">
+          <summary>Activity{% if job.status in ("finished", "cancelled") %} <span>{{ "{:,}".format(activity|length) }}{% if activity|length < job.done_count %} of {{ "{:,}".format(job.done_count) }}{% endif %} row{% if job.done_count != 1 %}s{% endif %}</span>{% endif %}</summary>
+          <ol class="activity-lines" tabindex="0" aria-label="Row activity">
+            {{ ui.activity_lines(activity) }}
+          </ol>
+        </details>
+      {% endif %}
+      <dl class="enrichment-job-facts">
+        <dt>Table</dt><dd><a href="{{ table_path }}">{{ database }} / {{ table }}</a></dd>
+        {% if job.filter_querystring %}
+          <dt>Filters</dt><dd><a href="{{ table_path }}?{{ job.filter_querystring }}"><code>{{ job.filter_querystring }}</code></a></dd>
+        {% endif %}
+        <dt>Started</dt><dd>{{ job.started_at }} UTC{% if job.actor_id %} by {{ job.actor_id }}{% endif %}</dd>
+        {% if job.finished_at %}<dt>Finished</dt><dd>{{ job.finished_at }} UTC</dd>{% endif %}
+        {% if job.status == "cancelled" %}<dt>Reason</dt><dd>{{ job.cancel_reason or "No reason recorded." }}</dd>{% endif %}
+        {% if job.next_cursor and job.status != "finished" %}<dt>Next cursor</dt><dd>{{ job.next_cursor }}</dd>{% endif %}
+      </dl>
+    </div>
+    {% if config %}
+      <h3>Configuration</h3>
+      <dl>
+        {% for key, value in config.items() %}
+          <dt>{{ key }}</dt><dd><code>{{ value }}</code></dd>
+        {% endfor %}
+      </dl>
+    {% endif %}
+    {% if messages %}
+      <h3>Job events</h3>
+      <dl>
+        {% for message in messages %}
+          <dt>{{ message.timestamp.strftime("%H:%M:%S") }} UTC</dt><dd>{{ message.message }}</dd>
+        {% endfor %}
+      </dl>
+    {% endif %}
+  </div>
 </div>
-
-<script>
-{{ custom_element|safe }}
-</script>
-
 {% endblock %}

@@ -1,16 +1,23 @@
-{% extends "base.html" %}
+{% extends "enrichment_dialog.html" if dialog else "base.html" %}
 
 {% block crumbs %}
 {{ crumbs.nav(request=request, database=database, table=table) }}
 {% endblock %}
 
 {% block extra_head %}
+<link rel="stylesheet" href="{{ static('dialog.css', plugin='datasette-enrichments') }}">
 <style type="text/css">
 .config-form {
   display: grid;
   grid-template-columns: minmax(auto, 12em) 1fr;
   grid-gap: 5px;
   max-width: 800px;
+}
+
+@media (max-width: 560px) {
+  .config-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .config-form .label label {
@@ -46,42 +53,55 @@
 
 {% block content %}
 
+{% if not dialog %}
 <h1>Enrich data in {{ table }}</h1>
 
 <p>{{ "{:,}".format(filtered_data.count) }} row{% if filtered_data.count != 1 %}s{% endif %} selected
 {{ filtered_data.human_description_en }}</p>
+{% endif %}
 
 <h2>{{ enrichment.name }}</h2>
 <p>{{ enrichment.description }}</p>
 
 {% block above_form %}{% endblock %}
 
-<form class="core" action="{{ request.full_path }}" method="POST">
+<form class="enrichment-form{% if not dialog %} core{% endif %}" {% if dialog %}id="enrichment-form"{% endif %} action="{{ request.full_path }}" method="POST">
   {% if enrichment_form %}
     <div class="config-form">
       {% for field in enrichment_form %}
         <div class="label{% if field.errors %} errors{% endif %}">
           {{ field.label }}
         </div>
-        <div class="field{% if field.errors %} errors{% endif %}">
+        <div class="field{% if dialog and field.widget.multiple is false %} select-wrapper{% endif %}{% if field.errors %} errors{% endif %}">
           {{ field }}
           {% if field.errors %}
-            <ul class="errors">
+            <ul class="errors" role="alert">
               {% for error in field.errors %}
                 <li>{{ error }}</li>
               {% endfor %}
             </ul>
           {% endif %}
           {% if field.description %}
-            <p style="font-size: 0.8em">{{ field.description }}</p>
+            <p{% if not dialog %} style="font-size: 0.8em"{% endif %}>{{ field.description }}</p>
           {% endif %}
         </div>
       {% endfor %}
     </div>
   {% endif %}
-  <p>
-    <input type="submit" value="Enrich data">
-    </p>
+  {% if preview_fields is defined and preview_fields is not none %}
+    <link rel="stylesheet" href="{{ static('preview.css', plugin='datasette-enrichments') }}">
+    <section class="enrichment-preview" aria-label="Preview" data-fields="{{ preview_fields|tojson|forceescape }}" hidden>
+      <div class="preview-heading">
+        <strong>Preview</strong>
+        <span role="status"></span>
+      </div>
+      <div class="preview-body"></div>
+    </section>
+    <script src="{{ static('preview.js', plugin='datasette-enrichments') }}"></script>
+  {% endif %}
+  {% if not dialog %}
+    <p><input type="submit" value="Enrich data"></p>
+  {% endif %}
 </form>
 
 {% block below_form %}{% endblock %}

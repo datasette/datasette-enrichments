@@ -94,6 +94,7 @@ async def enrich_batch(
     config: dict,
     job_id: int,
     actor_id: str = None,
+    activity=None,
 ) -> Optional[int]:
     # Enrichment logic goes here
 ```
@@ -115,10 +116,28 @@ The parameters available to `enrich_batch()` are as follows:
 - `config` is a dictionary of configuration options that the user set for the enrichment, using the configuration form (if one was provided).
 - `job_id` is a unique integer ID for the current job. This can be used to log additional information about the enrichment execution.
 - `actor_id` is the ID of the actor (user) who initiated the enrichment, or `None` if no actor was authenticated. This can be used to implement per-actor budget checks.
+- `activity` is a synchronous callback that accepts an input row and a short description of what happened to it.
 
 Your method can optionally return an integer count of the number of rows that were successfully processed. You should do this if you are using the `.log_error()` method described below to track errors - that way the progress bar will be updated with the correct number of rows processed.
 
 If you do not return a count, the system will assume that a call to `enrich_batch()` which did not raise an exception processed all of the rows that were passed to it.
+
+#### Reporting row activity
+
+For updates to the source table, Datasette Enrichments compares selected input rows with a single read by primary key after each batch. This reports changed column names without copying the values into the log. The comparison sees the final state of the source row, including changes from triggers or concurrent edits. It cannot detect writes to other tables or a value rewritten with the same value.
+
+For a more useful description, call `activity(row, message)` with the original row dictionary after the write succeeds. For example, an enrichment that creates related rows could report how many it created.
+
+```python
+async def enrich_batch(self, db, rows, activity):
+    for row in rows:
+        count = await self.save_tags(db, row)
+        activity(row, f"Wrote {count} tags")
+```
+
+The same callback is available as `self.activity` during the batch. The last message for a row wins. Errors recorded with `self.log_error()` take precedence. Rows without a message use the automatic comparison.
+
+The log includes the primary key automatically. Use plain text and omit secrets and sensitive values. Messages are shortened to 160 characters and stored in the source database in `_enrichment_activity`. The runner keeps a bounded sample and saves it in the same transaction as the job cursor. Calling `activity()` does not issue a database query or send a browser update.
 
 #### Pausing or cancelling the run
 
@@ -168,6 +187,90 @@ The `get_config_form()` method can take the following optional named parameters:
 - `datasette`: a [Datasette instance](https://docs.datasette.io/en/stable/internals.html#datasette-class)
 - `db`: a [Database instance](https://docs.datasette.io/en/stable/internals.html#database-class)
 - `table`: the string name of the table that the enrichment is being run against
+- `request` provides the current request, including its actor, for forms that need to check permissions.
+- `post_vars` provides the submitted form values as a `MultiParams` object on POST and is `None` on GET. Use it for asynchronous checks before constructing the form. The request body has already been read.
+
+(preview-batch)=
+### preview_batch()
+
+Implement the optional `preview_batch()` method to show a live sample below your enrichment’s form. Datasette Enrichments fetches the sample and displays the result in the dialog and on the standalone page.
+
+For example, an enrichment that splits a comma-separated list of tags into related rows can preview the output using the same `split_tags()` function as its job.
+
+```python
+    async def preview_batch(self, rows, config):
+        from datasette_enrichments import Preview
+
+        column = config.get("source_column")
+        if not column:
+            return None
+
+        output = []
+        errors = {}
+        for index, row in enumerate(rows, start=1):
+            try:
+                tags = split_tags(row[column])
+            except ValueError as ex:
+                errors[index] = str(ex)
+                continue
+            output.extend([row["id"], tag] for tag in tags)
+
+        return Preview(
+            columns=["parent_id", "tag"],
+            rows=output,
+            summary=f"{len(output)} tags from {len(rows)} articles",
+            errors=errors,
+        )
+```
+
+#### The Preview dataclass
+
+`datasette_enrichments.Preview` is a Python dataclass. The first two fields are required. The last two are optional.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `columns` | `list[str]` | Column headings in display order. |
+| `rows` | `list[list[str \| int \| float \| bool \| bytes \| None]]` | Output rows in display order. Each row has one cell per column. Use `None` for SQL NULL. Bytes are displayed as `(binary)`. |
+| `summary` | `str` | Plain text describing what would happen to the sample. Defaults to an empty string. |
+| `errors` | `dict[int, str]` | Plain-text error messages keyed by the **1-based input position** in `rows` passed to the method. Defaults to a new empty dictionary. |
+
+One input can produce zero, one or many output rows. For example, if the first article has three tags and the second has malformed data, return three rows and use `errors={2: "Invalid tags"}`. Include key columns in your output when they help identify the source. For a summary alone, return `Preview(columns=[], rows=[], summary=...)`.
+
+Return `None` to hide the panel while a required setting is empty. Raise `ValueError` with a short, user-facing message for a configuration problem. Use `errors` for individual inputs so people can still see the successful results. All content is rendered as text.
+
+#### Inputs and limits
+
+Previews run automatically when a form opens or changes. Keep them fast and read-only. Avoid paid requests and unbounded computation. Check the actor’s permissions before reading other tables.
+
+Request any of `rows`, `pks`, `config`, `db`, `table`, `datasette`, `request` and `actor_id` by name.
+
+- `rows` contains the first five matching rows as dictionaries. Set `preview_sample_size` to sample up to 100.
+- `config` contains public form values without full validation. Fields may be blank. Secrets are excluded.
+- The preview displays up to 10 output rows, 12 columns and 500 characters per cell.
+
+### Documenting an enrichment for Datasette Agent
+
+With [datasette-agent](https://github.com/datasette/datasette-agent) installed, the `register_agent_tools` hook provides four tools.
+
+- `enrichment_docs()` returns a guide and a catalog of installed enrichments.
+- `enrichment_options(database, table, slug=None)` returns form fields, defaults and choices for one or all enrichments on a table.
+- `preview_enrichment(database, table, slug, options=None, filters=None)` returns the dialog’s sample, summary, errors and truncation flags without opening the panel. Implement [`preview_batch()`](#preview-batch) to opt in.
+- `show_enrichment_form(database, table, slug, options=None, filters=None)` opens the prefilled dialog for review and returns a link. The user starts the job.
+
+The three table tools call `get_config_form()` with the current actor and `post_vars=None`. Keep that code read-only. Agent uses your WTForms labels, descriptions, defaults and choices.
+
+Add an `agent_docs` string to your `Enrichment` subclass for details the form alone cannot convey, such as the syntax of a mapping or a relationship between fields.
+
+```python
+    agent_docs = (
+        "Use {column_name} in template to interpolate a value from the row. "
+        "For example, use {first_name} {last_name} with output_column set to full_name."
+    )
+```
+
+Both `enrichment_docs` and `enrichment_options` include this text. Keep credentials out of descriptions, defaults and examples.
+
+`preview_enrichment` and `show_enrichment_form` accept `options` keyed by field name and `filters` keyed by Datasette column filter. Use arrays for multi-selects and booleans for checkboxes. Both check field names and choices and exclude private fields. Full validation happens on submission.
 
 ### finalize()
 

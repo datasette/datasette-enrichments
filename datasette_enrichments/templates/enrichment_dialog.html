@@ -1,0 +1,22 @@
+<div class="modal-header">
+  <h1 class="modal-title" id="enrichment-title">{% block dialog_title %}Enrich data{% endblock %}</h1>
+  <span class="modal-meta" title="{{ database }}{% if table %}.{{ table }}{% endif %}">{{ table or database }}</span>
+</div>
+<div class="modal-body">
+  {% if filtered_data %}
+  <p class="enrichment-scope"><strong>{{ "{:,}".format(filtered_data.count) }} row{% if filtered_data.count != 1 %}s{% endif %} selected</strong> {{ filtered_data.human_description_en }}</p>
+  {% endif %}
+  {% block content %}{% endblock %}
+</div>
+<div class="modal-footer">
+  {% if job or enrichment %}
+    <button type="button" class="modal-btn modal-btn-ghost enrichment-back" data-back="{% if job %}enrichment-jobs{% else %}enrich{% endif %}">Back</button>
+  {% endif %}
+  {% if jobs is defined %}
+    <span class="footer-info">{{ "{:,}".format(jobs|length) }} job{% if jobs|length != 1 %}s{% endif %}</span>
+  {% endif %}
+  <button type="button" class="modal-btn modal-btn-ghost enrichment-cancel">{% if job or jobs is defined %}Close{% else %}Cancel{% endif %}</button>
+  {% if enrichment and not job %}
+    <button type="submit" form="enrichment-form" class="modal-btn modal-btn-primary"{% if not filtered_data.count %} disabled{% endif %}>Enrich data</button>
+  {% endif %}
+</div>

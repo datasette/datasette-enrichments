@@ -1,9 +1,23 @@
 import asyncio
-import secrets
+import re
 from typing import Optional, Union, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from datasette.app import Datasette
+
+
+def shareable_field(field):
+    """Only public configuration can be shared in suggestions and previews."""
+    attrs = field.render_kw or {}
+    excluded = {"hidden", "password", "file", "button", "submit", "reset", "image"}
+    return not (
+        getattr(field.widget, "input_type", "") in excluded
+        or str(attrs.get("type", "")).lower() in excluded
+        or attrs.get("disabled")
+        or re.search(
+            r"password|secret|api[_-]?key|token|credential", field.name, re.IGNORECASE
+        )
+    )
 
 
 class WaitForJobException(Exception):

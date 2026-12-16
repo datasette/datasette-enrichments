@@ -2,11 +2,12 @@ from abc import ABC, abstractmethod
 import asyncio
 import datetime
 from datasette import hookimpl
-from datasette.permissions import Action, PermissionSQL
+from datasette.permissions import Action
 from datasette.resources import DatabaseResource
-from datasette.utils import async_call_with_supported_arguments, tilde_encode, sqlite3
+from datasette.utils import async_call_with_supported_arguments, tilde_encode
 from datasette_secrets import Secret, get_secret
 import json
+import logging
 import secrets
 import sys
 import time
@@ -15,6 +16,10 @@ import urllib
 from datasette.plugins import pm
 from markupsafe import Markup, escape
 from . import views
+from .activity import Activity, BatchActivity, CREATE_ACTIVITY_TABLE_SQL, current_batch
+from .permissions import can_enrich, jobs_filter
+from .preview import Preview as Preview
+from .preview import preview_view
 from wtforms import PasswordField
 from wtforms.validators import DataRequired
 from .utils import mark_job_complete, pks_for_rows
@@ -23,6 +28,7 @@ from . import hookspecs
 
 from datasette.utils import await_me_maybe
 
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, List, Optional, Tuple, Union
 
 if TYPE_CHECKING:
@@ -99,6 +105,7 @@ async def ensure_tables(db):
     await db.execute_write(CREATE_JOB_TABLE_SQL)
     await db.execute_write(CREATE_PROGRESS_TABLE_SQL)
     await db.execute_write(CREATE_ERROR_TABLE_SQL)
+    await db.execute_write(CREATE_ACTIVITY_TABLE_SQL)
 
 
 async def set_job_status(
@@ -108,54 +115,54 @@ async def set_job_status(
     allowed_statuses: Optional[Tuple[str]] = None,
     message: Optional[str] = None,
 ):
-    if allowed_statuses:
-        # First check the current status
-        current_status = (
-            await db.execute(
+    def update(conn):
+        if allowed_statuses:
+            row = conn.execute(
                 "select status from _enrichment_jobs where id = ?", (job_id,)
+            ).fetchone()
+            if row is None:
+                raise ValueError(f"Job {job_id} not found")
+            if row[0] not in allowed_statuses:
+                raise ValueError(
+                    f"Job {job_id} is in status {row[0]}, not in {allowed_statuses}"
+                )
+
+        if status == "cancelled" and message:
+            conn.execute(
+                "update _enrichment_jobs set status = ?, cancel_reason = ? where id = ?",
+                (status, message, job_id),
             )
-        ).first()[0]
-        if current_status not in allowed_statuses:
-            raise ValueError(
-                f"Job {job_id} is in status {current_status}, not in {allowed_statuses}"
+        else:
+            conn.execute(
+                "update _enrichment_jobs set status = ? where id = ?", (status, job_id)
             )
-    await db.execute_write(
-        """
-        update _enrichment_jobs
-        set status = :status
-        {}
-        where id = :job_id
-    """.format(
-            ", cancel_reason = :cancel_reason"
-            if (message and status == "cancelled")
-            else ""
-        ),
-        {"status": status, "job_id": job_id, "cancel_reason": message},
-    )
-    progress_message = status
-    if message:
-        progress_message += ": " + message
-    await record_progress(db, job_id, 0, 0, progress_message)
+        progress_message = f"{status}: {message}" if message else status
+        _record_progress(conn, job_id, 0, 0, progress_message)
+
+    # Polling clients must see the status and its history entry together.
+    await db.execute_write_fn(update)
 
 
-async def record_progress(db, job_id, success_count, error_count, message=""):
-    await db.execute_write(
+def _record_progress(conn, job_id, success_count, error_count, message):
+    conn.execute(
         """
         insert into _enrichment_progress (
             job_id, timestamp_ms_2025, success_count, error_count, message
-        ) values (
-            :job_id, :timestamp_ms_2025, :success_count, :error_count, {}
-        )
-    """.format(
-            ":message" if message else "null"
+        ) values (?, ?, ?, ?, ?)
+        """,
+        (
+            job_id,
+            int(time.time() * 1000) - JAN_1_2025_EPOCH,
+            success_count,
+            error_count,
+            message or None,
         ),
-        {
-            "job_id": job_id,
-            "timestamp_ms_2025": int(time.time() * 1000) - JAN_1_2025_EPOCH,
-            "success_count": success_count,
-            "error_count": error_count,
-            "message": message,
-        },
+    )
+
+
+async def record_progress(db, job_id, success_count, error_count, message=""):
+    await db.execute_write_fn(
+        lambda conn: _record_progress(conn, job_id, success_count, error_count, message)
     )
 
 
@@ -207,7 +214,13 @@ class Enrichment(ABC):
         ...
 
     description: str = ""  # Short description of this enrichment
+    agent_docs: str = ""  # Extra configuration guidance available on demand
     secret: Optional[Secret] = None
+
+    # Opt in by implementing async def preview_batch(self, rows, config, ...).
+    # A preview is never inferred by running a job with side effects.
+    preview_batch: Callable[..., Awaitable[Preview | None]] | None = None
+    preview_sample_size: int = 5
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -255,16 +268,34 @@ class Enrichment(ABC):
             (len(ids), job_id),
         )
         await record_progress(db, job_id, 0, len(ids))
+        batch = current_batch.get()
+        if batch is not None and batch.job_id == job_id:
+            batch.log_errors(ids)
+
+    @property
+    def activity(self):
+        """The current batch's activity(row, message) callback, if running."""
+        return current_batch.get()
 
     async def get_config_form(self, datasette: "Datasette", db: "Database", table: str):
         return None
 
     async def _get_config_form(
-        self, datasette: "Datasette", db: "Database", table: str
+        self,
+        datasette: "Datasette",
+        db: "Database",
+        table: str,
+        request=None,
+        post_vars=None,
     ):
         # Helper method that adds a `_secret` form field if the enrichment has a secret
         FormClass = await async_call_with_supported_arguments(
-            self.get_config_form, datasette=datasette, db=db, table=table
+            self.get_config_form,
+            datasette=datasette,
+            db=db,
+            table=table,
+            request=request,
+            post_vars=post_vars,
         )
         if self.secret is None:
             return FormClass
@@ -325,6 +356,7 @@ class Enrichment(ABC):
         config: dict,
         job_id: int,
         actor_id: str = None,
+        activity: Callable[[dict, str], None] | None = None,
     ) -> Optional[int]:
         raise NotImplementedError
 
@@ -378,9 +410,7 @@ class Enrichment(ABC):
                         :enrichment, 'pending', :database_name, :table_name, :filter_querystring, :config,
                         datetime('now'), :row_count, 0, 0, 0{}
                     )
-                """.format(
-                        ", :actor_id" if actor_id else ", null"
-                    ),
+                """.format(", :actor_id" if actor_id else ", null"),
                     {
                         "enrichment": self.slug,
                         "database_name": db.name,
@@ -410,16 +440,39 @@ class Enrichment(ABC):
 
         async def run_enrichment():
             next_cursor = job["next_cursor"]
+            done = job["done_count"] or 0
+            # A job queued before the activity table existed can be resumed.
+            if not await db.table_exists("_enrichment_activity"):
+                await db.execute_write(CREATE_ACTIVITY_TABLE_SQL)
+            saved = (
+                await db.execute(
+                    "select data from _enrichment_activity where job_id = ?", (job_id,)
+                )
+            ).first()
+            activity = Activity(saved[0] if saved else None)
 
-            # Set state to running
-            await db.execute_write(
-                """
-                update _enrichment_jobs
-                set status = 'running'
-                where id = ?
-                """,
-                (job["id"],),
-            )
+            def checkpoint(conn):
+                # Commit the activity sample with the cursor it describes.
+                activity.save(conn, job_id)
+                if next_cursor:
+                    conn.execute(
+                        "update _enrichment_jobs set next_cursor = ?, done_count = ? where id = ?",
+                        (next_cursor, done, job_id),
+                    )
+                else:
+                    conn.execute(
+                        """update _enrichment_jobs set finished_at = datetime('now'),
+                           status = 'finished', done_count = ? where id = ?""",
+                        (done, job_id),
+                    )
+
+            # A resumed job is already running. Don't undo a cancellation
+            # that arrived while the worker was loading its activity.
+            if job["status"] in ("pending", "paused"):
+                await db.execute_write(
+                    "update _enrichment_jobs set status = 'running' where id = ? and status = ?",
+                    (job_id, job["status"]),
+                )
             while True:
                 # Check something else hasn't set the state to paused or cancelled
                 job_row = (
@@ -428,7 +481,7 @@ class Enrichment(ABC):
                     )
                 ).first()
                 if not job_row or job_row[0] != "running":
-                    break
+                    return
                 # Get next batch
                 table_path = datasette.urls.table(
                     job["database_name"], job["table_name"], format="json"
@@ -440,11 +493,16 @@ class Enrichment(ABC):
                 response = await datasette.client.get(
                     table_path + "?" + qs, skip_permission_checks=True
                 )
-                rows = response.json()["rows"]
+                data = response.json()
+                rows = data["rows"]
                 if not rows:
+                    next_cursor = None
                     break
+                next_cursor = data["next"]
                 # Enrich batch
-                pks = await db.primary_keys(job["table_name"])
+                pks = await db.primary_keys(job["table_name"]) or ["rowid"]
+                batch = BatchActivity(job_id, rows, pks)
+                token = current_batch.set(batch)
                 try:
                     success_count = await async_call_with_supported_arguments(
                         self.enrich_batch,
@@ -452,10 +510,11 @@ class Enrichment(ABC):
                         db=db,
                         table=job["table_name"],
                         rows=rows,
-                        pks=pks or ["rowid"],
+                        pks=pks,
                         config=json.loads(job["config"]),
                         job_id=job_id,
                         actor_id=job["actor_id"],
+                        activity=batch,
                     )
                     if success_count is None:
                         success_count = len(rows)
@@ -468,48 +527,61 @@ class Enrichment(ABC):
                     return
                 except Exception as ex:
                     await self.log_error(db, job_id, pks_for_rows(rows, pks), str(ex))
-                # Update next_cursor
-                next_cursor = response.json()["next"]
-                if next_cursor:
-                    await db.execute_write(
-                        """
-                        update _enrichment_jobs
-                        set
-                            next_cursor = ?,
-                            done_count = done_count + ?
-                        where id = ?
-                        """,
-                        (next_cursor, len(rows), job["id"]),
+                finally:
+                    current_batch.reset(token)
+
+                try:
+                    await batch.finish(db, job["table_name"], activity, done)
+                except Exception:
+                    # A read-back failure must never retry a successful write.
+                    logging.getLogger(__name__).exception(
+                        "Could not compare enrichment rows"
                     )
-                else:
-                    # Mark complete
-                    await db.execute_write(
-                        """
-                        update _enrichment_jobs
-                        set
-                            finished_at = datetime('now'),
-                            status = 'finished',
-                            done_count = done_count + ?
-                        where id = ?
-                        """,
-                        (len(rows), job["id"]),
-                    )
-                    await async_call_with_supported_arguments(
-                        self.finalize,
-                        datasette=datasette,
-                        db=db,
-                        table=job["table_name"],
-                        config=json.loads(job["config"]),
-                    )
-                    await mark_job_complete(datasette, job["id"], job["database_name"])
+                done += len(batch.before)
+                if not next_cursor:
                     break
+                await db.execute_write_fn(checkpoint)
+
+            # Includes a filter which selected no rows, or became empty.
+            await db.execute_write_fn(checkpoint)
+            await async_call_with_supported_arguments(
+                self.finalize,
+                datasette=datasette,
+                db=db,
+                table=job["table_name"],
+                config=json.loads(job["config"]),
+            )
+            await mark_job_complete(datasette, job["id"], job["database_name"])
 
         loop.create_task(run_enrichment())
 
 
 @hookimpl
+def register_agent_tools(datasette):
+    # This hook is provided by datasette-agent when installed.
+    from .agent_tools import get_agent_tools
+
+    return get_agent_tools()
+
+
+@hookimpl
+def register_enrichments():
+    from .lookup import Lookup
+
+    return [Lookup()]
+
+
+@hookimpl
 def register_routes():
+    from .lookup_form import preview
+
     return [
+        (r"^/-/enrich/(?P<database>[^/]+)/(?P<table>[^/]+)/lookup/preview$", preview),
+        # Leave plugin-specific /preview routes alone.
+        (
+            r"^/-/enrich/(?P<database>[^/]+)/(?P<table>[^/]+)/(?P<enrichment>[^/]+)/-/preview$",
+            preview_view,
+        ),
         # Job management
         (r"^/-/enrich/(?P<database>[^/]+)/-/jobs$", views.list_jobs_view),
         (r"^/-/enrich/(?P<database>[^/]+)/-/jobs/(?P<job_id>[0-9]+)$", views.job_view),
@@ -539,13 +611,44 @@ def register_routes():
 
 
 @hookimpl
+def extra_js_urls(datasette, view_name, template):
+    if view_name not in ("table", "row", "database") and template not in (
+        "enrichment_jobs.html",
+        "enrichment_job.html",
+    ):
+        return []
+    return [
+        {
+            "url": datasette.static("dialog.js", plugin="datasette-enrichments"),
+            "module": True,
+        }
+    ]
+
+
+@hookimpl
+def extra_css_urls(datasette, view_name, template):
+    if view_name not in ("table", "row", "database") and template not in (
+        "enrichment_jobs.html",
+        "enrichment_job.html",
+    ):
+        return []
+    return [datasette.static("dialog.css", plugin="datasette-enrichments")]
+
+
+async def _job_count(datasette, actor, database, table=None):
+    db = datasette.get_database(database)
+    if not await db.table_exists("_enrichment_jobs"):
+        return 0
+    where, params = await jobs_filter(datasette, actor, database, table)
+    return (
+        await db.execute(f"select count(*) from _enrichment_jobs where {where}", params)
+    ).single_value()
+
+
+@hookimpl
 def table_actions(datasette, actor, database, table, request):
     async def inner():
-        if await datasette.allowed(
-            action="enrichments",
-            actor=actor,
-            resource=DatabaseResource(database),
-        ):
+        if await can_enrich(datasette, actor, database, table):
             items = [
                 {
                     "href": datasette.urls.path(
@@ -563,30 +666,21 @@ def table_actions(datasette, actor, database, table, request):
                     "description": "Run a data cleaning operation against every selected row",
                 }
             ]
-            # Are there any runs?
-            try:
-                job_count = (
-                    await datasette.get_database(database).execute(
-                        "select count(*) from _enrichment_jobs where database_name = ? and table_name = ?",
-                        (database, table),
-                    )
-                ).single_value()
-                if job_count:
-                    items.append(
-                        {
-                            "href": datasette.urls.path(
-                                "/-/enrich/{}/-/jobs?table={}".format(
-                                    database, quote(table)
-                                ),
+            job_count = await _job_count(datasette, actor, database, table)
+            if job_count:
+                items.append(
+                    {
+                        "href": datasette.urls.path(
+                            "/-/enrich/{}/-/jobs?table={}".format(
+                                database, quote(table)
                             ),
-                            "label": "Enrichment jobs",
-                            "description": "View and manage {} enrichment job{} for this table".format(
-                                job_count, "s" if job_count != 1 else ""
-                            ),
-                        }
-                    )
-            except sqlite3.OperationalError:  # No such table
-                pass
+                        ),
+                        "label": "Enrichment jobs",
+                        "description": "View and manage {} enrichment job{} for this table".format(
+                            job_count, "s" if job_count != 1 else ""
+                        ),
+                    }
+                )
 
             return items
 
@@ -596,22 +690,9 @@ def table_actions(datasette, actor, database, table, request):
 @hookimpl
 def database_actions(datasette, actor, database):
     async def inner():
-        if await datasette.allowed(
-            action="enrichments",
-            actor=actor,
-            resource=DatabaseResource(database),
-        ):
-            # Are there any runs?
-            try:
-                job_count = (
-                    await datasette.get_database(database).execute(
-                        "select count(*) from _enrichment_jobs where database_name = ?",
-                        (database,),
-                    )
-                ).single_value()
-                if not job_count:
-                    return
-            except sqlite3.OperationalError:  # No such table
+        if await can_enrich(datasette, actor, database):
+            job_count = await _job_count(datasette, actor, database)
+            if not job_count:
                 return
             return [
                 {
@@ -631,11 +712,7 @@ def database_actions(datasette, actor, database):
 @hookimpl
 def row_actions(datasette, database, table, actor, row):
     async def inner():
-        if await datasette.allowed(
-            action="enrichments",
-            actor=actor,
-            resource=DatabaseResource(database),
-        ):
+        if await can_enrich(datasette, actor, database, table):
             # query_string to select row based on its primary keys
             db = datasette.get_database(database)
             pks = await db.primary_keys(table)
@@ -666,279 +743,23 @@ def row_actions(datasette, database, table, actor, row):
     return inner
 
 
-async def jobs_for_table(datasette, database_name, table_name):
-    jobs = []
-    db = datasette.get_database(database_name)
-    if await db.table_exists("_enrichment_jobs"):
-        sql = "select * from _enrichment_jobs where database_name = ? and table_name = ? and status = 'running' order by id desc"
-        jobs = [
-            dict(row)
-            for row in (await db.execute(sql, (database_name, table_name))).rows
-        ]
-    return jobs
+@hookimpl
+def top_table(datasette, request, database, table):
+    async def inner():
+        db = datasette.get_database(database)
+        if not await db.table_exists("_enrichment_jobs") or not await can_enrich(
+            datasette, request.actor, database, table
+        ):
+            return
 
+        # Keep the job we just started visible even if it finished before
+        # the redirect, as well as any other active jobs on this table.
+        html = await views.table_progress(datasette, request, database, table)
+        if html:
+            return Markup(html)
 
-CUSTOM_ELEMENT_JS = """
-class JobProgress extends HTMLElement {
-  static observedAttributes = ['api-url', 'poll-interval'];
+    return inner
 
-  constructor() {
-    super();
-    this.pollInterval = null;
-    this.sections = [];
-    this.total = 0;
-    this.initialized = false;
-    this.attachShadow({ mode: 'open' });
-
-    const style = document.createElement('style');
-    style.textContent = `
-      :host {
-        display: none;
-        font-family: Helvetica, Arial, sans-serif;
-      }
-
-      :host(.initialized) {
-        display: block;
-      }
-
-      .container {
-        border: 1px solid #ddd;
-        border-radius: 4px;
-        padding: 1rem;
-      }
-
-      h2 {
-        margin: 0 0 1rem 0;
-        font-size: 1.25rem;
-        font-weight: 500;
-      }
-
-      .job-link {
-        color: #2196F3;
-        text-decoration: none;
-      }
-
-      .job-link:hover {
-        text-decoration: underline;
-      }
-
-      .progress-wrapper {
-        width: 100%;
-        height: 24px;
-        background: #f5f5f5;
-        border-radius: 12px;
-        overflow: hidden;
-        position: relative;
-      }
-
-      .progress-bar {
-        height: 100%;
-        position: absolute;
-        transition: all 0.3s ease;
-      }
-
-      .progress-success {
-        background: #4CAF50;
-      }
-
-      .progress-error {
-        background: #f44336;
-      }
-
-      .progress-stats {
-        display: flex;
-        justify-content: space-between;
-        margin-top: 0.5rem;
-        color: #666;
-      }
-
-      .stat {
-        display: flex;
-        align-items: center;
-        gap: 0.5rem;
-      }
-
-      .stat-dot {
-        width: 8px;
-        height: 8px;
-        border-radius: 50%;
-      }
-
-      .stat-dot.success {
-        background: #4CAF50;
-      }
-
-      .stat-dot.error {
-        background: #f44336;
-      }
-    `;
-
-    const template = document.createElement('template');
-    let h2 = `<h2><a href="#" class="job-link"></a></h2>`;
-    if (this.getAttribute('hide-title')) {
-       h2 = h2.replace('<h2>', '<h2 style="display: none;">');
-    }
-    template.innerHTML = `
-      <div class="container" role="region" aria-label="Task enrichment progress">
-        ${h2}
-        <div class="progress-wrapper" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-        </div>
-        <div class="progress-stats" aria-live="polite">
-          <div class="stat">
-            <div class="stat-dot success" aria-hidden="true"></div>
-            <span class="completed-count">0</span>
-            <span class="sr-only">tasks</span> completed
-          </div>
-          <div class="stat">
-            <div class="stat-dot error" aria-hidden="true"></div>
-            <span class="error-count">0</span>
-            <span class="sr-only">tasks with</span> errors
-          </div>
-          <div class="stat">
-            Total: <span class="total-count">0</span>
-            <span class="sr-only">tasks</span>
-          </div>
-        </div>
-      </div>
-    `;
-
-    this.shadowRoot.appendChild(style);
-    this.shadowRoot.appendChild(template.content.cloneNode(true));
-  }
-
-  connectedCallback() {
-    const apiUrl = this.getAttribute('api-url');
-    if (apiUrl) {
-      this.startPolling();
-    }
-  }
-
-  disconnectedCallback() {
-    this.stopPolling();
-  }
-
-  async startPolling() {
-    const pollMs = parseInt(this.getAttribute('poll-interval')) || 1000;
-    const apiUrl = this.getAttribute('api-url');
-
-    const poll = async () => {
-      try {
-        const response = await fetch(apiUrl);
-        // Stop polling if response is not OK (non-200 status)
-        if (!response.ok) {
-          console.error(`Failed to fetch progress: ${response.status} ${response.statusText}`);
-          this.stopPolling();
-          return;
-        }
-        const data = await response.json();
-        // Initialize component with first API response
-        if (!this.initialized) {
-          this.initialized = true;
-          this.classList.add('initialized');
-          this.total = data.total;
-          this.shadowRoot.querySelector('.total-count').textContent = this.total;
-          this.shadowRoot.querySelector('.job-link').textContent = data.title;
-          this.shadowRoot.querySelector('.job-link').setAttribute('href', data.url);
-        }
-        this.updateProgress(data.sections);
-        if (data.is_complete) {
-          this.stopPolling();
-        }
-      } catch (error) {
-        console.error('Error polling progress:', error);
-        this.stopPolling();
-      }
-    };
-    this.pollInterval = setInterval(poll, pollMs);
-    poll();
-  }
-
-  stopPolling() {
-    clearInterval(this.pollInterval);
-  }
-
-  updateProgress(sections) {
-    const progressWrapper = this.shadowRoot.querySelector('.progress-wrapper');
-    // Clear existing bars
-    progressWrapper.innerHTML = '';
-    // Calculate totals
-    let completed = 0;
-    let errors = 0;
-    let currentPosition = 0;
-    // Create and position bars
-    sections.forEach(section => {
-      const width = (section.count / this.total) * 100;
-      const bar = document.createElement('div');
-      bar.className = `progress-bar progress-${section.type}`;
-      bar.style.width = `${width}%`;
-      bar.style.left = `${currentPosition}%`;
-      progressWrapper.appendChild(bar);
-      currentPosition += width;
-      if (section.type === 'success') {
-        completed += section.count;
-      } else {
-        errors += section.count;
-      }
-    });
-    // Update stats
-    this.shadowRoot.querySelector('.completed-count').textContent = completed;
-    this.shadowRoot.querySelector('.error-count').textContent = errors;
-    const totalProgress = ((completed + errors) / this.total) * 100;
-    // Update ARIA
-    progressWrapper.setAttribute('aria-valuenow', totalProgress);
-    progressWrapper.setAttribute('aria-label',
-      `Overall progress: ${Math.round(totalProgress)}%. ` +
-      `${completed} tasks completed, ${errors} errors, ${this.total} total tasks`
-    );
-  }
-}
-customElements.define('job-progress', JobProgress);
-"""
-
-POLL_JS = (
-    CUSTOM_ELEMENT_JS
-    + """
-async function initEnrichmentProgress(jobs) {
-  try {
-    // Validate jobs argument
-    if (!Array.isArray(jobs)) {
-      throw new Error('jobs argument must be an array');
-    }
-
-    // Find the first table element
-    const firstTable = document.querySelector('table');
-    if (!firstTable) {
-      console.warn('No table element found on page');
-      return;
-    }
-
-    // Create a container for our progress elements
-    const container = document.createElement('div');
-
-    // Add each job's progress element
-    jobs.forEach(job => {
-      if (!job.id) {
-        console.warn('Job missing ID, skipping:', job);
-        return;
-      }
-      const progressElement = document.createElement('job-progress');
-      progressElement.setAttribute('api-url', `/-/enrichment-jobs/{{ database }}/${job.id}`);
-      progressElement.style.marginBottom = '1rem';
-      container.appendChild(progressElement);
-    });
-
-    // Insert the container before the table
-    firstTable.parentNode.insertBefore(container, firstTable);
-  } catch (error) {
-    console.error('Error initializing enrichment progress:', error);
-  }
-}
-
-document.addEventListener('DOMContentLoaded', () => {
-  initEnrichmentProgress({{ jobs }});
-});
-"""
-)
 
 _restart_running_jobs_lock = asyncio.Lock()
 
@@ -957,15 +778,10 @@ async def _restart_running_jobs_task(datasette):
             continue
 
         # Find jobs marked as 'running'
-        running_jobs = (
-            await db.execute(
-                """
+        running_jobs = (await db.execute("""
             SELECT * FROM _enrichment_jobs
             WHERE status = 'running'
-            """
-            )
-        ).rows
-
+            """)).rows
         # Grab all known enrichments
         all_enrichments = await get_enrichments(datasette)
 
@@ -1010,29 +826,12 @@ def asgi_wrapper(datasette):
 
 
 @hookimpl
-def extra_body_script(datasette, database, table, view_name):
-    async def inner():
-        if view_name != "table":
-            return ""
-        jobs = await jobs_for_table(datasette, database, table)
-        if not jobs:
-            return ""
-        return {
-            "module": True,
-            "script": POLL_JS.replace("{{ database }}", database).replace(
-                "{{ jobs }}", json.dumps(jobs)
-            ),
-        }
-
-    return inner
-
-
-@hookimpl
 def register_actions(datasette):
     return [
         Action(
             name="enrichments",
             description="Enrich data in tables",
             resource_class=DatabaseResource,
+            also_requires="view-database",
         )
     ]

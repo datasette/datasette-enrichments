@@ -1,14 +1,29 @@
 # Installation and setup
 
-To install the Datasette Enrichments plugin, run this:
+Install Datasette Enrichments in the same environment as Datasette.
+
 ```bash
 datasette install datasette-enrichments
 ```
-You need to install additional plugins for enrichments that you want to use before this plugin becomes useful. Try [datasette-enrichments-jinja](https://github.com/datasette/datasette-enrichments-jinja) for example:
+
+Enrichments are provided by Datasette plugins. The `datasette-enrichments` plugin includes **Resolve foreign keys**.
+
+Here are two examples of plugins you can install to add more enrichments.
+
+- [datasette-enrichments-re2](https://github.com/datasette/datasette-enrichments-re2) uses regular expressions to extract or replace text.
+- [datasette-enrichments-opencage](https://github.com/datasette/datasette-enrichments-opencage) converts addresses to latitude and longitude. You’ll need an OpenCage API key.
+
+Run either or both of these commands.
 
 ```bash
-datasette install datasette-enrichments-jinja
+datasette install datasette-enrichments-re2
+datasette install datasette-enrichments-opencage
 ```
-Users  with the `enrichments` permission (or the `--root` user) will then be able to select rows for enrichment using the cog actions menu on the table page.
 
-Once you have installed an enrichment you can {ref}`run it against some data<usage>`.
+Choose **Enrich selected data** from the table’s actions menu. If you installed the RE2 plugin, try **Regular expressions** and **Store first match in a single column**. The pattern `^([A-Za-z]+)-` extracts `TID` from `TID-001`.
+
+Running an enrichment or viewing and managing its jobs requires `enrichments` and `view-database` on the database and `view-table` on the source table. The database’s job list and count include only jobs for tables you can view.
+
+Grant `enrichments` to users you trust to run the installed plugins. An enrichment can write data and change the schema without separate `update-row` or `alter-table` permissions.
+
+You can {ref}`run it against some data<usage>`.

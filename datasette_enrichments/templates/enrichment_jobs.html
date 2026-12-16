@@ -1,69 +1,40 @@
-{% extends "base.html" %}
+{% extends "enrichment_dialog.html" if dialog else "base.html" %}
+{% import "_enrichment_job.html" as ui with context %}
 
 {% block crumbs %}
 {{ crumbs.nav(request=request, database=database, table=table) }}
 {% endblock %}
 
-{% block title %}Enrichments run against {{ database }}{% if table %}/{{ table }}{% endif %}{% endblock %}
-
-{% block extra_head %}
-<style type="text/css">
-.enrichments th, .enrichments td {
-  padding: 0.2em;
-}
-.enrichments th {
-  font-weight: bold;
-}
-</style>  
-{% endblock %}
+{% block title %}Enrichment jobs for {{ table or database }}{% endblock %}
+{% block dialog_title %}Enrichment jobs{% endblock %}
 
 {% block content %}
-
-<h1>Enrichments run against <a href="{{ urls.database(database) }}">{{ database }}</a>{% if table %}/<a href="{{ urls.table(database, table) }}">{{ table }}</a>{% endif %}</h1>
-
-{% if not jobs %}
-  <p>No enrichment jobs have been run against this {% if table %}table{% else %}database{% endif %} yet.</p>
-{% else %}
-  <div style="box-sizing: border-box; width: 100%; overflow: auto;">
-  <table class="enrichments">
-    <thead>
-      <tr>
-        <th>ID</th>
-        <th>Status</th>
-        <th>Enrichment</th>
-        <th>Table</th>
-        <th>Filter</th>
-        <th>Started at</th>
-        <th>Finished at</th>
-        <th>Cancel reason</th>
-        <th>Next cursor</th>
-        <th>Row count</th>
-        <th>Error count</th>
-        <th>Done count</th>
-        <th>Actor id</th>
-      </tr>
-    </thead>
-    <tbody>
+<div class="enrichment-jobs">
+  {% if not dialog %}
+    <h1>Enrichment jobs for <a href="{{ urls.table(database, table) if table else urls.database(database) }}">{{ table or database }}</a></h1>
+  {% endif %}
+  {% if not jobs %}
+    <p>No enrichment jobs have been run against this {% if table %}table{% else %}database{% endif %} yet.</p>
+  {% else %}
+    <ol class="enrichment-job-list">
       {% for job in jobs %}
-      <tr>
-        <td><a href="jobs/{{ job.id }}">{{ job.id }}</a></td>
-        <td>{{ job.status }}</td>
-        <td>{{ job.enrichment }}</td>
-        <td><a href="{{ urls.table(job.database_name, job.table_name )}}">{{ job.table_name }}</a>
-        <td><a href="{{ urls.table(job.database_name, job.table_name )}}?{{ job.filter_querystring }}">{{ job.filter_querystring }}</a></td>
-        <td>{{ job.started_at }}</td>
-        <td>{{ job.finished_at or "" }}</td>
-        <td>{{ job.cancel_reason or "-" }}</td>
-        <td>{{ job.next_cursor or "" }}</td>
-        <td>{{ job.row_count }}</td>
-        <td>{{ job.error_count }}</td>
-        <td>{{ job.done_count }}</td>
-        <td>{{ job.actor_id }}</td>
-      </tr>
+        {% set enrichment = enrichments.get(job.enrichment) %}
+        {% set job_url = '#enrichment-jobs/' ~ job.id if dialog else urls.path('/-/enrich/' ~ database ~ '/-/jobs/' ~ job.id) %}
+        <li>
+          <a class="enrichment-job-link" href="{{ job_url }}">
+            <span class="enrichment-job-name"><span class="enrichment-job-id">#{{ job.id }}</span> {{ enrichment.name if enrichment else job.enrichment }}</span>
+            <span class="enrichment-job-meta">
+              {% if not table %}<code>{{ job.table_name }}</code> · {% endif %}
+              <time datetime="{{ job.started_at|replace(' ', 'T') }}Z">{{ job.started_at }} UTC</time>
+            </span>
+          </a>
+          <span class="enrichment-job-state" data-job-id="{{ job.id }}">
+            {{ ui.status(job, job_url) }}
+            {{ ui.rows(job) }}
+          </span>
+        </li>
       {% endfor %}
-    </tbody>
-  </table>
-  </div>
-{% endif %}
-
+    </ol>
+  {% endif %}
+</div>
 {% endblock %}

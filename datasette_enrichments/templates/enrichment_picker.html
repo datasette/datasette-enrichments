@@ -1,4 +1,4 @@
-{% extends "base.html" %}
+{% extends "enrichment_dialog.html" if dialog else "base.html" %}
 
 {% block crumbs %}
 {{ crumbs.nav(request=request, database=database, table=table) }}
@@ -19,10 +19,12 @@
 
 {% block content %}
 
+{% if not dialog %}
 <h1>Enrich data in {{ table }}</h1>
 
 <p>{{ "{:,}".format(filtered_data.count) }} row{% if filtered_data.count != 1 %}s{% endif %} selected
 {{ filtered_data.human_description_en }}</p>
+{% endif %}
 
 {% if not enrichments_and_paths %}
 
@@ -31,12 +33,23 @@
 {% else %}
 <h2>Select an enrichment</h2>
 
+{% if dialog %}
+<div class="enrichment-choices">
+  {% for item in enrichments_and_paths %}
+    <a href="#enrich/{{ item.enrichment.slug|urlencode }}">
+      {{ item.enrichment.name }}
+      <span>{{ item.enrichment.description }}</span>
+    </a>
+  {% endfor %}
+</div>
+{% else %}
 <dl class="enrichments">
   {% for enrichment_and_path in enrichments_and_paths %}
     <dt><a href="{{ enrichment_and_path.path }}">{{enrichment_and_path.enrichment.name }}</a></dt>
     <dd>{{ enrichment_and_path.enrichment.description }}</dd>
   {% endfor %}
 </dl>
+{% endif %}
 {% endif %}
 
 {% endblock %}
