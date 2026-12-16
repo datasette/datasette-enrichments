@@ -70,26 +70,9 @@ dialog.enrichment-dialog {
   font-weight: 400;
 }
 
-/* Prevent iOS focus zoom, including in editors with plugin-specific fonts. */
-.enrichment-form
-  :is(
-    input:not(
-      [type="checkbox"],
-      [type="radio"],
-      [type="hidden"],
-      [type="submit"],
-      [type="button"],
-      [type="reset"],
-      [type="file"],
-      [type="image"],
-      [type="range"],
-      [type="color"]
-    ),
-    textarea,
-    select,
-    [contenteditable="true"]
-  ) {
-  font-size: 16px !important;
+/* Avoid focus zoom on iOS for standard form controls. */
+.enrichment-form .field > :is(input, textarea, select) {
+  font-size: 16px;
 }
 
 .enrichment-dialog .config-form {
@@ -113,7 +96,8 @@ dialog.enrichment-dialog {
   border-radius: 5px;
   background-color: var(--card);
   color: var(--ink);
-  font: inherit;
+  font-family: inherit;
+  line-height: inherit;
 }
 
 /* Keep Datasette's filter chevron, with room for long option labels. */

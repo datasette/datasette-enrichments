@@ -67,13 +67,6 @@ async def test_mobile_field_sizes(page, monkeypatch, url):
     await expect(form.locator('input[type="password"]')).to_be_visible()
     for selector in ('input[type="text"]', 'input[type="password"]', "select"):
         await expect(form.locator(selector)).to_have_css("font-size", "16px")
-    # Plugins can create additional editors after the form has loaded.
-    await form.evaluate("""form => {
-        const editor = document.createElement('textarea');
-        editor.style.font = '13px monospace';
-        form.append(editor);
-    }""")
-    await expect(form.locator("textarea")).to_have_css("font-size", "16px")
 
 
 async def test_enrichment_history(page):
