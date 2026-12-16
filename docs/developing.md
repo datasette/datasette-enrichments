@@ -250,13 +250,14 @@ Request any of `rows`, `pks`, `config`, `db`, `table`, `datasette`, `request` an
 
 ### Documenting an enrichment for Datasette Agent
 
-With [datasette-agent](https://github.com/datasette/datasette-agent) installed, the `register_agent_tools` hook provides three tools.
+With [datasette-agent](https://github.com/datasette/datasette-agent) installed, the `register_agent_tools` hook provides four tools.
 
 - `enrichment_docs()` returns a guide and a catalog of installed enrichments.
 - `enrichment_options(database, table, slug=None)` returns form fields, defaults and choices for one or all enrichments on a table.
+- `preview_enrichment(database, table, slug, options=None, filters=None)` returns the dialog’s sample, summary, errors and truncation flags without opening the panel. Implement [`preview_batch()`](#preview-batch) to opt in.
 - `show_enrichment_form(database, table, slug, options=None, filters=None)` opens the prefilled dialog for review and returns a link. The user starts the job.
 
-The last two tools call `get_config_form()` with the current actor and `post_vars=None`. Keep that code read-only. Agent uses your WTForms labels, descriptions, defaults and choices.
+The three table tools call `get_config_form()` with the current actor and `post_vars=None`. Keep that code read-only. Agent uses your WTForms labels, descriptions, defaults and choices.
 
 Add an `agent_docs` string to your `Enrichment` subclass for details the form alone cannot convey, such as the syntax of a mapping or a relationship between fields.
 
@@ -269,7 +270,7 @@ Add an `agent_docs` string to your `Enrichment` subclass for details the form al
 
 Both `enrichment_docs` and `enrichment_options` include this text. Keep credentials out of descriptions, defaults and examples.
 
-`show_enrichment_form` accepts `options` keyed by field name and `filters` keyed by Datasette column filter. Use arrays for multi-selects and booleans for checkboxes. It checks field names and choices and excludes private fields. Full validation happens on submission.
+`preview_enrichment` and `show_enrichment_form` accept `options` keyed by field name and `filters` keyed by Datasette column filter. Use arrays for multi-selects and booleans for checkboxes. Both check field names and choices and exclude private fields. Full validation happens on submission.
 
 ### finalize()
 

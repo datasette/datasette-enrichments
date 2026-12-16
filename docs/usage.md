@@ -51,7 +51,9 @@ Agent can call `enrichment_docs()` to learn how enrichments work and see a catal
 
 Agent can call `enrichment_options(database="shop", table="orders")` to see all available forms for that table. Adding `slug="lookup"` returns just the **Resolve foreign keys** form, including the source columns and lookup tables you can choose.
 
-`show_enrichment_form` opens the prefilled dialog in Agent’s panel and includes a **Review** link in chat. Check the selected rows and settings in the dialog, enter any required secrets there, then click **Enrich data** to start the job. All three tools respect your Datasette permissions.
+Agent can use `preview_enrichment` to check a sample before showing you the form. With [datasette-enrichments-re2](https://github.com/datasette/datasette-enrichments-re2) installed, try “Extract the letters before the hyphen in `sku` into a new `sku_prefix` column. Check that `TID-001` gives `TID`, then show me the form.”
+
+`show_enrichment_form` opens the prefilled dialog in Agent’s panel and includes a **Review** link in chat. Check the selected rows and settings in the dialog, enter any required secrets there, then click **Enrich data** to start the job. All four tools respect your Datasette permissions.
 
 (usage-jobs)=
 ## Managing enrichment jobs

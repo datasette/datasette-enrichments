@@ -19,6 +19,16 @@ from .utils import shareable_field
 def get_agent_tools():
     # Keep the schemas independent of the installed plugins and table schema.
     target = {"database": {"type": "string"}, "table": {"type": "string"}}
+    form_schema = {
+        "type": "object",
+        "properties": {
+            **target,
+            "slug": {"type": "string"},
+            "options": {"type": "object"},
+            "filters": {"type": "object", "description": "Datasette column filters"},
+        },
+        "required": ["database", "table", "slug"],
+    }
     return [
         AgentTool(
             name="enrichment_docs",
@@ -45,21 +55,15 @@ def get_agent_tools():
             fn=enrichment_options,
         ),
         AgentTool(
+            name="preview_enrichment",
+            description="Test enrichment options on a sample of matching rows. Returns results and errors without opening a form or starting a job. Omit secrets.",
+            input_schema=form_schema,
+            fn=preview_enrichment,
+        ),
+        AgentTool(
             name="show_enrichment_form",
             description="Show the user a prefilled enrichment form for review. Only the user can start the job. Omit secrets.",
-            input_schema={
-                "type": "object",
-                "properties": {
-                    **target,
-                    "slug": {"type": "string"},
-                    "options": {"type": "object"},
-                    "filters": {
-                        "type": "object",
-                        "description": "Datasette column filters",
-                    },
-                },
-                "required": ["database", "table", "slug"],
-            },
+            input_schema=form_schema,
             fn=show_enrichment_form,
         ),
     ]
@@ -104,6 +108,7 @@ def _overview(enrichment):
         "slug": enrichment.slug,
         "name": enrichment.name,
         "description": Markup(str(enrichment.description)).striptags(),
+        "supports_preview": callable(getattr(enrichment, "preview_batch", None)),
     }
     if enrichment.agent_docs:
         doc["instructions"] = enrichment.agent_docs
@@ -240,7 +245,7 @@ async def enrichment_options(datasette, actor, database, table, slug=None):
             "slugs": [doc["slug"] for doc in docs],
             "columns": await db.table_columns(table),
             "enrichments": docs,
-            "usage": "Call show_enrichment_form with the slug, options keyed by field name and optional Datasette column filters. Use choice values, arrays for multi-selects and booleans for checkboxes. Omitted options keep their defaults.",
+            "usage": "Use preview_enrichment when supports_preview is true, then show_enrichment_form for review. Both accept the same slug, options keyed by field name and optional Datasette column filters. Use choice values, arrays for multi-selects and booleans for checkboxes.",
         },
         separators=(",", ":"),
         default=str,
@@ -298,9 +303,34 @@ def _pairs(values, *, fields=None, columns=None):
     return pairs
 
 
+async def preview_enrichment(
+    datasette, actor, database, table, slug, options=None, filters=None
+):
+    return await _form_tool(
+        datasette, actor, database, table, slug, options, filters, preview=True
+    )
+
+
 async def show_enrichment_form(
     datasette, actor, database, table, slug, options=None, filters=None, *, context=None
 ):
+    return await _form_tool(
+        datasette,
+        actor,
+        database,
+        table,
+        slug,
+        options,
+        filters,
+        preview=False,
+        context=context,
+    )
+
+
+async def _form_tool(
+    datasette, actor, database, table, slug, options, filters, *, preview, context=None
+):
+    # Validate the same public options and row selection for both tools.
     try:
         db = await _target(datasette, actor, database, table)
         if not isinstance(slug, str) or not re.fullmatch(
@@ -328,6 +358,15 @@ async def show_enrichment_form(
         query = _pairs(filters, columns=await db.table_columns(table))
     except EnrichmentToolError as ex:
         return _error(str(ex))
+
+    if preview:
+        if not doc["supports_preview"]:
+            return _error(
+                "This enrichment does not support previews. Use show_enrichment_form for review."
+            )
+        return await _preview(
+            datasette, actor, database, table, slug, doc["fields"], params, query
+        )
 
     # Count through Datasette itself so the scope matches the linked table.
     response = await datasette.client.get(
@@ -367,3 +406,46 @@ async def show_enrichment_form(
             "Form opened in the panel for the user to review. No job started."
         )
     return json.dumps(result)
+
+
+async def _preview(datasette, actor, database, table, slug, fields, params, query):
+    # The link only encodes overrides. A form submission includes checked
+    # defaults and omits cleared multi-selects, even when the URL uses name=.
+    supplied = {key for key, _ in params}
+    body = [
+        (key, value)
+        for key, value in params
+        if value or not fields[key].get("multiple")
+    ]
+    for key, field in fields.items():
+        if key in supplied or not field.get("default"):
+            continue
+        if field["type"] == "BooleanField":
+            body.append((key, "y"))
+        elif field.get("multiple"):
+            body.extend((key, value) for value in field["default"])
+
+    # Use the dialog endpoint for actor checks, WTForms binding, sampling,
+    # plugin errors and output limits. Never submit to the job endpoint.
+    response = await datasette.client.post(
+        datasette.urls.path(
+            f"/-/enrich/{database}/{tilde_encode(table)}/{slug}/-/preview"
+        ),
+        params=query,
+        content=urlencode(body),
+        headers={"content-type": "application/x-www-form-urlencoded"},
+        actor=actor,
+    )
+    if response.status_code in (401, 403):
+        return _error("You cannot preview this selection.")
+    content_type = response.headers.get("content-type", "")
+    if response.status_code not in (200, 400) or "application/json" not in content_type:
+        return _error("Could not preview this enrichment.")
+    data = response.json()
+    if response.status_code == 400:
+        return _error(data["error"])
+    if data is None:
+        return _error(
+            "No preview for these settings. Check enrichment_options and complete the form fields."
+        )
+    return json.dumps({"ok": True, **data}, separators=(",", ":"))

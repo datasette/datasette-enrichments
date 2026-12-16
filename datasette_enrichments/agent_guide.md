@@ -4,12 +4,14 @@ An enrichment is a background job that processes selected rows in batches. Use o
 
 1. Pick an installed enrichment from the catalog below. If the user only wants ideas, describe relevant enrichments and what each would change. Wait for them to choose before opening a form. Check the table schema or a small sample when you need to understand the data.
 2. Call `enrichment_options` with `database`, `table` and the enrichment’s `slug` (its ID in the catalog) to get the actual form fields, defaults, allowed values and plugin instructions. Pass just `database` and `table` to compare all available forms. If the result is truncated, request one slug at a time.
-3. When the user wants to review an enrichment, call `show_enrichment_form` with that target and slug. Use `filters` to select rows and `options` to configure the form. All matching rows are included across every page. Omitting filters selects the whole table. Keep any filters the user asked for.
-4. Explain the row count and what will be written. Prefer a new output column unless the user wants to change existing values. Flag external requests or possible charges when relevant. Links contain their options, so leave credentials and sensitive values for the user to enter in Datasette.
+3. If `supports_preview` is true, call `preview_enrichment` to check your settings on a sample. Inspect the rows, summary and any errors. Refine the options and retry as needed. For example, check that a regex extracts the intended text without a trailing delimiter. A sample cannot guarantee a match on every row.
+4. When the user wants to review the form, call `show_enrichment_form` with the same arguments. Explain how many rows are selected and what will be written. Flag external requests or possible charges.
+
+Use `filters` to select rows across all pages and `options` to configure the enrichment. Preserve the user’s filters. Omitting them selects the whole table. Leave credentials and sensitive values for the user to enter in Datasette.
 
 ## Example
 
-Suppose the user wants to link orders to countries for quantities of two or more. Call `enrichment_options(database="shop", table="orders", slug="lookup")` to check the source column and the available columns for `countries` in `lookup_targets`. Then call `show_enrichment_form` with these arguments.
+Suppose the user wants to link orders to countries for quantities of two or more. Call `enrichment_options(database="shop", table="orders", slug="lookup")` to check the source column and the available columns for `countries` in `lookup_targets`. Try these arguments with `preview_enrichment`, then reuse them with `show_enrichment_form`.
 
 ```json
 {

@@ -9,15 +9,22 @@ from datasette import Forbidden, hookimpl
 from datasette.app import Datasette
 from datasette.plugins import pm
 from datasette.utils import tilde_encode
-from wtforms import BooleanField, Form, PasswordField, TextAreaField
+from wtforms import (
+    BooleanField,
+    Form,
+    PasswordField,
+    SelectMultipleField,
+    TextAreaField,
+)
 
-from datasette_enrichments import Enrichment
+from datasette_enrichments import Enrichment, Preview
 from datasette_enrichments.lookup import Lookup
 
 agent_tools = pytest.importorskip("datasette_agent.tools")
-pytest_plugins = ("test_enrichments",)
+pytest_plugins = ("test_enrichments", "test_preview")
 pytestmark = pytest.mark.asyncio
 ROOT = {"id": "root"}
+TABLE_TOOLS = ("enrichment_options", "preview_enrichment", "show_enrichment_form")
 
 
 async def call(ds, name, *, actor=ROOT, interactive=False, **arguments):
@@ -49,12 +56,10 @@ async def test_tool_descriptions_keep_plugin_details_out_of_initial_context(data
     options = tools["enrichment_options"].input_schema
     assert set(options["properties"]) == {"database", "table", "slug"}
     assert set(options["required"]) == {"database", "table"}
-    assert set(tools["show_enrichment_form"].input_schema["required"]) == {
-        "database",
-        "table",
-        "slug",
-    }
-    for name in ("enrichment_docs", "enrichment_options", "show_enrichment_form"):
+    form = tools["show_enrichment_form"].input_schema
+    assert set(form["required"]) == {"database", "table", "slug"}
+    assert tools["preview_enrichment"].input_schema == form
+    for name in ("enrichment_docs", *TABLE_TOOLS):
         tool = tools[name]
         initial = tool.description + json.dumps(tool.input_schema)
         assert "uppercasedemo" not in initial
@@ -70,11 +75,13 @@ async def test_docs_without_arguments_teach_the_workflow(datasette, monkeypatch)
     monkeypatch.setattr(Lookup, "get_config_form", unexpected_form)
     docs = await call(datasette, "enrichment_docs")
     assert docs["ok"] is True
-    for term in ("enrichment_options", "show_enrichment_form", "filters", "options"):
+    for term in (*TABLE_TOOLS, "filters", "options"):
         assert term in docs["guide"]
     assert "columns" not in docs
     by_slug = {item["slug"]: item for item in docs["enrichments"]}
     assert set(docs["slugs"]) == by_slug.keys()
+    assert by_slug["lookup"]["supports_preview"] is True
+    assert by_slug["uppercasedemo"]["supports_preview"] is False
     assert {"lookup", "uppercasedemo"} <= by_slug.keys()
     assert (
         by_slug["uppercasedemo"]["description"]
@@ -94,6 +101,8 @@ async def test_options_describe_installed_enrichments_and_their_forms(datasette)
     assert set(result["slugs"]) == by_slug.keys()
     assert {"lookup", "hashrows", "uppercasedemo", "secretreplace"} <= by_slug.keys()
     assert by_slug["hashrows"]["fields"] == {}
+    assert by_slug["lookup"]["supports_preview"] is True
+    assert by_slug["uppercasedemo"]["supports_preview"] is False
     uppercase = by_slug["uppercasedemo"]
     assert uppercase["name"] == "Convert to uppercase"
     assert uppercase["description"] == "Convert selected columns to uppercase"
@@ -127,6 +136,73 @@ async def test_options_for_one_enrichment_use_the_actual_table_and_actor(dataset
     targets = {option["value"] for option in fields["lookup_table"]["choices"]}
     assert "has_50_rows" in targets
     assert "t" not in targets
+
+
+async def test_preview_uses_the_filtered_selection_without_opening_a_panel(
+    datasette, preview_plugin
+):
+    options = {"prefix": "Say ", "columns": ["s", "id"]}
+    result = await call(
+        datasette,
+        "preview_enrichment",
+        interactive=True,
+        slug="previewdemo",
+        options=options,
+        filters={"id": 2},
+    )
+    assert result["ok"] is True
+    assert result["sampled"] == 1
+    assert result["columns"] == ["ID", "Result"]
+    assert result["rows"] == [[2, "Say goodbye"]]
+    assert not {"path", "_panel_url", "_html"}.intersection(result)
+    assert preview_plugin == [("t", ["id"], [{"id": 2, "s": "goodbye"}], options)]
+    assert not hasattr(datasette, "_enrichments_stashed_secrets")
+
+
+async def test_preview_matches_dialog_bounds_and_errors(datasette, preview_plugin):
+    result = await call(
+        datasette,
+        "preview_enrichment",
+        table="has_50_rows",
+        slug="previewdemo",
+        options={"prefix": "expand"},
+        filters={"id__not": [1, 2]},
+    )
+    assert [row["id"] for row in preview_plugin[0][2]] == [3, 4, 5, 6, 7]
+    dialog = await datasette.client.post(
+        "/-/enrich/data/has_50_rows/previewdemo/-/preview?id__not=1&id__not=2",
+        actor=ROOT,
+        data={"prefix": "expand"},
+    )
+    assert result == {"ok": True, **dialog.json()}
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {},
+        {"options": {"prefix": ""}},
+        {"options": {"prefix": "invalid"}},
+        {"options": {"prefix": "Say ", "passphrase": "private-value"}},
+        {"options": {"prefix": "Say ", "columns": ["missing-column"]}},
+        {"options": {"prefix": "Say "}, "filters": {"_size": 1}},
+    ],
+)
+async def test_preview_rejects_incomplete_or_invalid_settings(
+    datasette, preview_plugin, arguments
+):
+    result = await call(
+        datasette, "preview_enrichment", slug="previewdemo", **arguments
+    )
+    assert result["ok"] is False and result["error"]
+    assert "private-value" not in json.dumps(result)
+    if arguments.get("options", {}).get("prefix") == "invalid":
+        assert result["error"] == "Choose another prefix"
+
+
+async def test_preview_rejects_unsupported_enrichment(datasette):
+    result = await call(datasette, "preview_enrichment", slug="hashrows")
+    assert result["ok"] is False and "preview" in result["error"].lower()
 
 
 async def test_lookup_form_checks_column_against_selected_table(datasette):
@@ -222,6 +298,7 @@ async def test_custom_form_fields_and_password_with_an_arbitrary_name(datasette)
     class Config(Form):
         mapping = TextAreaField("Mapping")
         overwrite = BooleanField("Overwrite", default=True)
+        columns = SelectMultipleField("Columns", choices=["id", "s"], default=["s"])
         access = PasswordField("Access", default="private-default")
 
     class Custom(Enrichment):
@@ -230,6 +307,19 @@ async def test_custom_form_fields_and_password_with_an_arbitrary_name(datasette)
 
         async def get_config_form(self):
             return Config
+
+        async def preview_batch(self, config):
+            assert "access" not in config
+            return Preview(
+                columns=["overwrite", "columns", "mapping"],
+                rows=[
+                    [
+                        config["overwrite"],
+                        ",".join(config["columns"]),
+                        config["mapping"],
+                    ]
+                ],
+            )
 
         async def enrich_batch(self):
             pytest.fail("Opening the form must never run an enrichment")
@@ -245,7 +335,7 @@ async def test_custom_form_fields_and_password_with_an_arbitrary_name(datasette)
         docs = await call(datasette, "enrichment_options", slug="custom")
         assert docs["ok"] is True
         fields = docs["enrichments"][0]["fields"]
-        assert set(fields) == {"mapping", "overwrite"}
+        assert set(fields) == {"mapping", "overwrite", "columns"}
         assert fields["overwrite"]["default"] is True
         assert "private-default" not in json.dumps(docs)
         result = await call(
@@ -268,11 +358,20 @@ async def test_custom_form_fields_and_password_with_an_arbitrary_name(datasette)
         options = parse_qs(fragment.partition("?")[2], keep_blank_values=True)
         assert options["overwrite"] == [""]
         assert json.loads(options["mapping"][0]) == mapping
+        defaults = await call(datasette, "preview_enrichment", slug="custom")
+        assert defaults["rows"][0][:2] == [True, "s"]
+        cleared = await call(
+            datasette,
+            "preview_enrichment",
+            slug="custom",
+            options={"mapping": mapping, "overwrite": False, "columns": []},
+        )
+        assert cleared["rows"] == [[False, "", options["mapping"][0]]]
     finally:
         pm.unregister(plugin)
 
 
-@pytest.mark.parametrize("name", ["enrichment_options", "show_enrichment_form"])
+@pytest.mark.parametrize("name", TABLE_TOOLS)
 async def test_unknown_slug_respects_permissions(datasette, name, monkeypatch):
     async def forbidden(self):
         raise Forbidden("Unavailable on this table")
@@ -290,7 +389,9 @@ async def test_unknown_slug_respects_permissions(datasette, name, monkeypatch):
     assert set(missing["slugs"]) == available
 
 
-async def test_tools_require_both_enrichment_and_table_access(datasette):
+async def test_tools_require_both_enrichment_and_table_access(
+    datasette, preview_plugin
+):
     editor = {"id": "editor"}
     ds = Datasette(
         [datasette.get_database("data").path],
@@ -313,13 +414,15 @@ async def test_tools_require_both_enrichment_and_table_access(datasette):
         docs = await call(ds, "enrichment_options", actor=editor, slug="lookup")
         assert docs["ok"] is True
         assert "has_50_rows" not in json.dumps(docs)
-        for name in ("enrichment_options", "show_enrichment_form"):
-            private = await call(
-                ds, name, actor=editor, table="has_50_rows", slug="hashrows"
-            )
+        for name in TABLE_TOOLS:
+            args = {"slug": "previewdemo"}
+            if name == "preview_enrichment":
+                args["options"] = {"prefix": "expand"}
+            private = await call(ds, name, actor=editor, table="has_50_rows", **args)
             assert private["ok"] is False and private["error"]
-            reader = await call(ds, name, actor={"id": "reader"}, slug="hashrows")
+            reader = await call(ds, name, actor={"id": "reader"}, **args)
             assert reader["ok"] is False and reader["error"]
+        assert not preview_plugin
     finally:
         ds.close()
 
