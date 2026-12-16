@@ -440,9 +440,14 @@ async def test_enrichments_pause_resume_cancel_buttons(datasette):
     for i in range(3):
         await queue.put(str(i))
 
-    await asyncio.sleep(0.1)
+    # The queue signals task_done() before the worker records progress.
+    async with asyncio.timeout(3):
+        while not datasette._test_db.execute(
+            "select 1 from _enrichment_jobs where id = ? and done_count >= 3",
+            (job_id,),
+        ).fetchone():
+            await asyncio.sleep(0.01)
 
-    # Call the API and check that 10 are done
     response3 = await datasette.client.get(
         "/-/enrichment-jobs/data/{}".format(job_id), cookies=cookies
     )
