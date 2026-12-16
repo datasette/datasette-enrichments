@@ -1,4 +1,4 @@
-"""Optional Datasette Agent tools. Suggestions are links, never job submissions."""
+"""Optional Datasette Agent tools for reviewing enrichments before running them."""
 
 import json
 import re
@@ -32,7 +32,11 @@ def get_agent_tools():
         ),
         AgentTool(
             name="enrichment_options",
-            description="Get form fields, defaults and choices for a table. Omit slug for all enrichments.",
+            description=(
+                "List enrichment form fields, defaults and choices for a table. "
+                "Pass an enrichment ID such as 'lookup' in slug to see just that "
+                "enrichment. Otherwise, list all available enrichments."
+            ),
             input_schema={
                 "type": "object",
                 "properties": {**target, "slug": {"type": "string"}},
@@ -41,8 +45,8 @@ def get_agent_tools():
             fn=enrichment_options,
         ),
         AgentTool(
-            name="suggest_enrichment",
-            description="Offer a prefilled enrichment for human review. See enrichment_options for fields. Never runs a job. Omit secrets.",
+            name="show_enrichment_form",
+            description="Show the user a prefilled enrichment form for review. Only the user can start the job. Omit secrets.",
             input_schema={
                 "type": "object",
                 "properties": {
@@ -56,12 +60,12 @@ def get_agent_tools():
                 },
                 "required": ["database", "table", "slug"],
             },
-            fn=suggest_enrichment,
+            fn=show_enrichment_form,
         ),
     ]
 
 
-class SuggestionError(Exception):
+class EnrichmentToolError(Exception):
     pass
 
 
@@ -71,7 +75,7 @@ def _error(message):
 
 async def _target(datasette, actor, database, table):
     if not isinstance(database, str) or not isinstance(table, str):
-        raise SuggestionError("Supply a database and table name.")
+        raise EnrichmentToolError("Supply a database and table name.")
     db = datasette.databases.get(database)
     if (
         db is None
@@ -80,7 +84,7 @@ async def _target(datasette, actor, database, table):
         or not db.is_mutable
         or not await db.table_exists(table)
     ):
-        raise SuggestionError("Choose a writable table you can view and enrich.")
+        raise EnrichmentToolError("Choose a writable table you can view and enrich.")
     return db
 
 
@@ -190,7 +194,7 @@ async def _unknown_enrichment(datasette, actor, db, table, installed):
     return json.dumps(
         {
             "ok": False,
-            "error": "Unknown enrichment. Retry enrichment_options with one of the listed slugs or leave the slug blank for all.",
+            "error": "Unknown enrichment. Call enrichment_options with the database and table to see all available forms, or pass one of the listed IDs as slug.",
             "slugs": [doc["slug"] for doc in docs if not doc.get("unavailable")],
         }
     )
@@ -216,7 +220,7 @@ async def enrichment_docs(datasette, actor):
 async def enrichment_options(datasette, actor, database, table, slug=None):
     try:
         db = await _target(datasette, actor, database, table)
-    except SuggestionError as ex:
+    except EnrichmentToolError as ex:
         return _error(str(ex))
     installed = await get_enrichments(datasette)
     # Some models supply an empty string for an omitted optional argument.
@@ -236,7 +240,7 @@ async def enrichment_options(datasette, actor, database, table, slug=None):
             "slugs": [doc["slug"] for doc in docs],
             "columns": await db.table_columns(table),
             "enrichments": docs,
-            "usage": "Call suggest_enrichment with the slug, options keyed by field name and optional Datasette column filters. Use choice values, arrays for multi-selects and booleans for checkboxes. Omitted options keep their defaults.",
+            "usage": "Call show_enrichment_form with the slug, options keyed by field name and optional Datasette column filters. Use choice values, arrays for multi-selects and booleans for checkboxes. Omitted options keep their defaults.",
         },
         separators=(",", ":"),
         default=str,
@@ -247,39 +251,39 @@ def _pairs(values, *, fields=None, columns=None):
     if values is None:
         return []
     if not isinstance(values, dict):
-        raise SuggestionError("Use objects for options and filters.")
+        raise EnrichmentToolError("Use objects for options and filters.")
     pairs = []
     for key, value in values.items():
         if not isinstance(key, str):
-            raise SuggestionError("Use string keys.")
+            raise EnrichmentToolError("Use string keys.")
         if fields is not None:
             if key not in fields:
-                raise SuggestionError(
+                raise EnrichmentToolError(
                     "Unknown or private field. Check enrichment_options for editable options."
                 )
             field = fields[key]
             if field["type"] == "BooleanField":
                 if not isinstance(value, bool):
-                    raise SuggestionError(f"Use true or false for {key}.")
+                    raise EnrichmentToolError(f"Use true or false for {key}.")
                 value = "y" if value else ""
             if isinstance(value, list) and not field.get("multiple"):
-                raise SuggestionError(f"Supply a single value for {key}.")
+                raise EnrichmentToolError(f"Supply a single value for {key}.")
             if isinstance(value, dict) and field["type"] == "TextAreaField":
                 value = json.dumps(value, separators=(",", ":"))
         elif key.startswith("_") or (
             key not in columns and key.rsplit("__", 1)[0] not in columns
         ):
-            raise SuggestionError(
+            raise EnrichmentToolError(
                 "Use table column filters such as country or qty__gte."
             )
         items = value if isinstance(value, list) else [value]
         if not items:
             if fields is None:
-                raise SuggestionError("A filter needs at least one value.")
+                raise EnrichmentToolError("A filter needs at least one value.")
             pairs.append((key, ""))
         for item in items:
             if not isinstance(item, (str, int, float)) or isinstance(item, bool):
-                raise SuggestionError(
+                raise EnrichmentToolError(
                     "Use text or numbers for field and filter values."
                 )
             if (
@@ -287,15 +291,15 @@ def _pairs(values, *, fields=None, columns=None):
                 and "choices" in field
                 and str(item) not in {choice["value"] for choice in field["choices"]}
             ):
-                raise SuggestionError(
+                raise EnrichmentToolError(
                     f"Invalid choice for {key}. Check enrichment_options."
                 )
             pairs.append((key, str(item)))
     return pairs
 
 
-async def suggest_enrichment(
-    datasette, actor, database, table, slug, options=None, filters=None
+async def show_enrichment_form(
+    datasette, actor, database, table, slug, options=None, filters=None, *, context=None
 ):
     try:
         db = await _target(datasette, actor, database, table)
@@ -322,7 +326,7 @@ async def suggest_enrichment(
                     "Choose a matching column from the selected lookup table."
                 )
         query = _pairs(filters, columns=await db.table_columns(table))
-    except SuggestionError as ex:
+    except EnrichmentToolError as ex:
         return _error(str(ex))
 
     # Count through Datasette itself so the scope matches the linked table.
@@ -348,16 +352,18 @@ async def suggest_enrichment(
         '<p><a data-agent-panel-link href="{}"><strong>Review {}</strong></a>'
         " · {}<br><small>Review the settings before starting the job.</small></p>"
     ).format(path, enrichment.name, scope)
-    return json.dumps(
-        {
-            "ok": True,
-            "path": path,
-            "row_count": count,
-            "_html": str(html),
-            "message": (
-                "Review link shown. No job started. If the user asked to see the form "
-                "and show_in_panel is available, call it with the returned path "
-                "unchanged, including any filters and the entire #enrich/ fragment."
-            ),
-        }
-    )
+    result = {
+        "ok": True,
+        "path": path,
+        "row_count": count,
+        "_html": str(html),
+        "message": "Share the review link with the user. No job started.",
+    }
+    # Datasette Agent opens _panel_url in interactive chat. Other clients
+    # can still use the link, including all filters and form settings.
+    if getattr(context, "supports_browser_tasks", False):
+        result["_panel_url"] = path
+        result["message"] = (
+            "Form opened in the panel for the user to review. No job started."
+        )
+    return json.dumps(result)

@@ -43,15 +43,15 @@ Add `#enrich` to a table or row URL to open the picker, or `#enrich/SLUG` to ope
 
 The `?country=US` filter selects rows in the table. The options after `#enrich/uppercase?` fill in the form. Repeat a field name to select multiple values.
 
-## Asking Datasette Agent for a suggestion
+## Opening a form with Datasette Agent
 
 If you also have [datasette-agent](https://github.com/datasette/datasette-agent) installed, you can ask it to prepare an enrichment. For example, try “On shop.orders, match country to countries.name and fill country_id for orders where qty is at least 2. Show me the form.”
 
 Agent can call `enrichment_docs()` to learn how enrichments work and see a catalog of installed enrichments. This guide is available if you can enrich at least one visible table. It loads only when requested.
 
-Calling `enrichment_options(database="shop", table="orders", slug="lookup")` returns the form details for that table, including which source columns and lookup tables you can choose. Agent can omit `slug` to see all the forms for a table.
+Agent can call `enrichment_options(database="shop", table="orders")` to see all available forms for that table. Adding `slug="lookup"` returns just the **Resolve foreign keys** form, including the source columns and lookup tables you can choose.
 
-The `suggest_enrichment` tool returns a **Review** link with your filters and form settings. Check the selected rows and settings in the dialog, enter any required secrets there, then click **Enrich data** to start the job. All three tools respect your Datasette permissions. Only you can start the job.
+`show_enrichment_form` opens the prefilled dialog in Agent’s panel and includes a **Review** link in chat. Check the selected rows and settings in the dialog, enter any required secrets there, then click **Enrich data** to start the job. All three tools respect your Datasette permissions.
 
 (usage-jobs)=
 ## Managing enrichment jobs
