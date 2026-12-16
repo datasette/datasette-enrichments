@@ -19,8 +19,9 @@
     <ol class="enrichment-job-list">
       {% for job in jobs %}
         {% set enrichment = enrichments.get(job.enrichment) %}
+        {% set job_url = '#enrichment-jobs/' ~ job.id if dialog else urls.path('/-/enrich/' ~ database ~ '/-/jobs/' ~ job.id) %}
         <li>
-          <a class="enrichment-job-link" href="{{ '#enrichment-jobs/' ~ job.id if dialog else urls.path('/-/enrich/' ~ database ~ '/-/jobs/' ~ job.id) }}">
+          <a class="enrichment-job-link" href="{{ job_url }}">
             <span class="enrichment-job-name"><span class="enrichment-job-id">#{{ job.id }}</span> {{ enrichment.name if enrichment else job.enrichment }}</span>
             <span class="enrichment-job-meta">
               {% if not table %}<code>{{ job.table_name }}</code> · {% endif %}
@@ -28,7 +29,7 @@
             </span>
           </a>
           <span class="enrichment-job-state" data-job-id="{{ job.id }}">
-            {{ ui.status(job) }}
+            {{ ui.status(job, job_url) }}
             {{ ui.rows(job) }}
           </span>
         </li>

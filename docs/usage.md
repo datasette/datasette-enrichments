@@ -62,6 +62,8 @@ Select "Enrichment jobs" from the cog menu on a table page to see jobs for that 
 
 Active jobs appear below the table tools, before any facets. Select "View job" to see progress, errors and the latest pagination cursor. You can pause, resume or cancel the job from this dialog.
 
+Select **Cancelled · See why** on the table page or in the jobs list to open the job and read the reason for cancellation.
+
 The four lines under the progress bar show recent rows and what happened to them. Select **Hide log** to collapse the log while the job continues. The log closes automatically when the job finishes. Select **Show log** to see the latest rows at any time.
 
 Open **View job** and expand **Activity** to see the saved rows in order. Jobs of up to 100 rows keep every row, even if they finish before the first refresh. Larger jobs keep examples spread across the job, the last 10 rows and up to 10 extra examples of errors. The error count links to the full list of errors for that job.

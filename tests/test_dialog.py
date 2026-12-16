@@ -229,6 +229,44 @@ async def test_row_action(page):
     await expect(dialog).to_contain_text("1 row selected")
 
 
+async def test_cancelled_status_links_to_reason(page, datasette):
+    await datasette.client.post(
+        "/-/enrich/data/has_50_rows/queue", actor={"id": "root"}
+    )
+    url = DATABASE + "/has_50_rows?_enrichment_job=1"
+    await page.goto(url)
+    panel = page.locator(".enrichment-panel")
+    await expect(panel).to_contain_text("Running")
+    await datasette.enrichment_queue.put("cancel")
+    dialog = page.locator("dialog.enrichment-dialog")
+
+    async def check_link(container, href):
+        link = container.get_by_role("link", name="Cancelled · See why")
+        await expect(link).to_have_attribute("href", href)
+        await expect(link).to_have_css("text-decoration-line", "underline")
+        await expect(container).not_to_contain_text("cancel message")
+        return link
+
+    # A job can be cancelled during polling or before the redirect completes.
+    for source in ("poll", "reload", "list"):
+        if source == "reload":
+            await page.goto(url)
+            await page.reload()
+        if source == "list":
+            await dialog.get_by_role("button", name="Back").click()
+        link = await check_link(
+            dialog if source == "list" else panel, "#enrichment-jobs/1"
+        )
+        await link.click()
+        await expect(dialog.locator(".enrichment-job-facts")).to_contain_text(
+            "cancel message"
+        )
+        await expect(dialog.locator("a.enrichment-status")).to_have_count(0)
+
+    await page.goto("http://localhost/-/enrich/data/-/jobs")
+    await check_link(page.locator(".enrichment-job-list"), "/-/enrich/data/-/jobs/1")
+
+
 async def test_job_controls_stay_in_dialog(page, datasette):
     await datasette.client.post(
         "/-/enrich/data/has_50_rows/queue", actor={"id": "root"}

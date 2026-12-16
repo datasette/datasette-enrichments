@@ -168,6 +168,17 @@ function watchJobs(container, url, signal) {
             `[data-job-id="${job.dataset.jobId}"]`,
           );
           if (!fresh) continue;
+          // Use the existing destination, including on standalone job lists.
+          const reason = fresh.querySelector("a.enrichment-status");
+          if (reason)
+            reason.setAttribute(
+              "href",
+              job.parentElement
+                .querySelector(
+                  ".enrichment-panel-heading a, .enrichment-job-link",
+                )
+                .getAttribute("href"),
+            );
           const panel = job.closest(".enrichment-panel");
           if (panel)
             activityLogs.get(panel)(fresh.closest(".enrichment-panel"));
@@ -416,7 +427,7 @@ if (progress && jobs) {
   }
   if (window.DatasetteModal) {
     for (const link of progress.querySelectorAll(
-      ".enrichment-panel-heading a",
+      ".enrichment-panel-heading a, a.enrichment-status",
     )) {
       link.href = "#enrichment-jobs/" + link.pathname.split("/").pop();
     }

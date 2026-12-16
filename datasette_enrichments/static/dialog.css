@@ -229,7 +229,7 @@ dialog.enrichment-dialog {
   text-decoration: none;
 }
 
-/* Keep the whole job row clickable except for its separate errors link. */
+/* Other links in the job row sit above this stretched link. */
 .enrichment-job-link::after {
   content: "";
   position: absolute;
@@ -303,6 +303,14 @@ dialog.enrichment-dialog {
 .enrichment-status[data-status="paused"] {
   background: #fff3d6;
   color: #844606;
+}
+
+a.enrichment-status[data-status="cancelled"] {
+  position: relative;
+  color: #1a56db;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  white-space: nowrap;
 }
 
 .enrichment-rows a.enrichment-errors {

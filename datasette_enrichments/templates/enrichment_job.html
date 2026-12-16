@@ -48,7 +48,7 @@
         {% endif %}
         <dt>Started</dt><dd>{{ job.started_at }} UTC{% if job.actor_id %} by {{ job.actor_id }}{% endif %}</dd>
         {% if job.finished_at %}<dt>Finished</dt><dd>{{ job.finished_at }} UTC</dd>{% endif %}
-        {% if job.cancel_reason %}<dt>Cancelled</dt><dd>{{ job.cancel_reason }}</dd>{% endif %}
+        {% if job.status == "cancelled" %}<dt>Reason</dt><dd>{{ job.cancel_reason or "No reason recorded." }}</dd>{% endif %}
         {% if job.next_cursor and job.status != "finished" %}<dt>Next cursor</dt><dd>{{ job.next_cursor }}</dd>{% endif %}
       </dl>
     </div>

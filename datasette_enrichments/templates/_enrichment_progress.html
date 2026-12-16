@@ -2,14 +2,15 @@
 <section class="enrichment-progress" aria-label="Enrichment progress">
   {% for job in jobs %}
     {% set enrichment = enrichments.get(job.enrichment) %}
+    {% set job_url = urls.path('/-/enrich/' ~ database ~ '/-/jobs/' ~ job.id) %}
     <div class="enrichment-panel">
       <div class="enrichment-panel-heading">
         <strong>{{ enrichment.name if enrichment else job.enrichment }}</strong>
         <span class="enrichment-job-id">Job #{{ job.id }}</span>
-        <a href="{{ urls.path('/-/enrich/' ~ database ~ '/-/jobs/' ~ job.id) }}">View job</a>
+        <a href="{{ job_url }}">View job</a>
       </div>
       <div data-job-id="{{ job.id }}">
-        {{ ui.status(job) }}
+        {{ ui.status(job, job_url) }}
         {{ ui.rows(job, detail=true) }}
       </div>
       {% set active = job.status in ("pending", "running", "paused") %}

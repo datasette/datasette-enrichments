@@ -1,5 +1,9 @@
-{% macro status(job) %}
+{% macro status(job, job_url=none) %}
+{% if job.status == 'cancelled' and job_url %}
+<a class="enrichment-status" data-status="cancelled" href="{{ job_url }}">Cancelled · See why</a>
+{% else %}
 <span class="enrichment-status" data-status="{{ job.status }}">{{ job.status|capitalize }}</span>
+{% endif %}
 {% endmacro %}
 
 {% macro activity_lines(entries) %}
