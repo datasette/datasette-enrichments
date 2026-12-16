@@ -200,3 +200,31 @@ async def test_job_controls_stay_in_dialog(page, datasette):
     await expect(dialog).to_contain_text("Cancelled")
     await expect(page).to_have_url(url)
     await datasette.enrichment_queue.put("two")
+
+
+async def test_lookup_link_preview_and_run(page, datasette):
+    db = datasette.get_database("data")
+    await db.execute_write("update has_50_rows set name='hello' where id = 1")
+    await page.goto(
+        TABLE + "?id=1#enrich/lookup?source_column=s&lookup_table=has_50_rows"
+        "&lookup_column=name&output_column=label_id"
+    )
+    dialog = page.locator("dialog.enrichment-dialog")
+    preview = dialog.locator("#lookup-preview")
+    await expect(preview).to_contain_text("1 matched")
+    await expect(preview).to_contain_text("hello")
+    await dialog.get_by_label("Matching column").select_option("id")
+    await expect(preview).to_contain_text("1 missing")
+    await dialog.get_by_label("Matching column").select_option("name")
+    await dialog.get_by_label("Foreign key column").fill("greeting_id")
+    await expect(preview).to_contain_text("Add greeting_id referencing has_50_rows.id")
+    await page.reload()
+    await expect(preview).to_contain_text("1 matched")
+    assert "greeting_id" not in await db.table_columns("t")
+    await dialog.get_by_role("button", name="Enrich data").click()
+    await expect(dialog).not_to_be_visible()
+    await wait_for_job(datasette, 1, "data", timeout=3)
+    assert [
+        row[0] for row in await db.execute("select greeting_id from t order by id")
+    ] == [1, None]
+    assert (await db.foreign_keys_for_table("t"))[0]["other_table"] == "has_50_rows"

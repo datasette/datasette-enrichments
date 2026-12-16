@@ -179,12 +179,6 @@ async def enrichment_view(datasette, request):
         raise NotFound("Enrichment not found")
 
     filtered_data = await filtered_rows(datasette, database, table, request)
-    form_class = await async_call_with_supported_arguments(
-        enrichment._get_config_form,
-        datasette=datasette,
-        db=datasette.get_database(database),
-        table=table,
-    )
     post_vars = None
     if request.method == "POST":
         # Preserve repeated names from multi-selects and checkbox lists.
@@ -193,6 +187,14 @@ async def enrichment_view(datasette, request):
             urllib.parse.parse_qs(body.decode("utf-8"), keep_blank_values=True)
         )
 
+    form_class = await async_call_with_supported_arguments(
+        enrichment._get_config_form,
+        datasette=datasette,
+        db=datasette.get_database(database),
+        table=table,
+        request=request,
+        post_vars=post_vars,
+    )
     form = form_class(post_vars) if form_class else None
     if request.method == "POST" and (form is None or form.validate()):
         return await enrich_data_post(

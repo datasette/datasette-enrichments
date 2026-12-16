@@ -258,11 +258,21 @@ class Enrichment(ABC):
         return None
 
     async def _get_config_form(
-        self, datasette: "Datasette", db: "Database", table: str
+        self,
+        datasette: "Datasette",
+        db: "Database",
+        table: str,
+        request=None,
+        post_vars=None,
     ):
         # Helper method that adds a `_secret` form field if the enrichment has a secret
         FormClass = await async_call_with_supported_arguments(
-            self.get_config_form, datasette=datasette, db=db, table=table
+            self.get_config_form,
+            datasette=datasette,
+            db=db,
+            table=table,
+            request=request,
+            post_vars=post_vars,
         )
         if self.secret is None:
             return FormClass
@@ -504,8 +514,18 @@ class Enrichment(ABC):
 
 
 @hookimpl
+def register_enrichments():
+    from .lookup import Lookup
+
+    return [Lookup()]
+
+
+@hookimpl
 def register_routes():
+    from .lookup_form import preview
+
     return [
+        (r"^/-/enrich/(?P<database>[^/]+)/(?P<table>[^/]+)/lookup/preview$", preview),
         # Job management
         (r"^/-/enrich/(?P<database>[^/]+)/-/jobs$", views.list_jobs_view),
         (r"^/-/enrich/(?P<database>[^/]+)/-/jobs/(?P<job_id>[0-9]+)$", views.job_view),

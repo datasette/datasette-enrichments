@@ -9,11 +9,25 @@ Start on the table page and filter it to just the set of rows that you want to e
 
 To enrich a single row, open its row page and select "Enrich this row" from the cog menu.
 
-The dialog shows how many rows you have selected and lists the enrichments provided by installed plugins.
+The dialog shows how many rows you have selected and lists the built-in **Resolve foreign keys** enrichment and any additional enrichments provided by installed plugins.
 
 Select an enrichment, enter your settings and click "Enrich data" to start the enrichment running.
 
 Enrichments can take between several seconds and several minutes to run, depending on the number of rows and the complexity of the enrichment.
+
+## Resolve foreign keys
+
+Suppose your `orders` table has a `country` text column and your `countries` table has an `id` primary key and a `name` column. Choose **Resolve foreign keys** on `orders`, match `country` against `countries.name` and enter `country_id` for the foreign key column. The preview shows up to five examples and counts matches, misses and ambiguous values in a sample of up to 100 selected rows.
+
+The enrichment adds `country_id` with a `REFERENCES countries(id)` constraint, or fills it if it already references that key. The referenced table must be in the same database and have a single-column primary key. The actor must be able to view both tables as well as run enrichments.
+
+Only a unique match fills a missing reference. The lookup uses SQLite equality and respects the matching column's collation. Add an index on the matching column for large tables. Null source values and existing references are left alone. Missing and multiple matches are logged as row errors so you can correct the data and rerun the job. The original text is preserved.
+
+A link to this configuration looks like this.
+
+```text
+/shop/orders#enrich/lookup?source_column=country&lookup_table=countries&lookup_column=name&output_column=country_id
+```
 
 ## Linking to an enrichment
 

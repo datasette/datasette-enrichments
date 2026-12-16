@@ -168,6 +168,8 @@ The `get_config_form()` method can take the following optional named parameters:
 - `datasette`: a [Datasette instance](https://docs.datasette.io/en/stable/internals.html#datasette-class)
 - `db`: a [Database instance](https://docs.datasette.io/en/stable/internals.html#database-class)
 - `table`: the string name of the table that the enrichment is being run against
+- `request` provides the current request, including its actor, for forms that need to check permissions.
+- `post_vars` provides the submitted form values as a `MultiParams` object on POST and is `None` on GET. Use it for asynchronous checks before constructing the form. The request body has already been read.
 
 ### finalize()
 
