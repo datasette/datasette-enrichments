@@ -171,6 +171,64 @@ The `get_config_form()` method can take the following optional named parameters:
 - `request` provides the current request, including its actor, for forms that need to check permissions.
 - `post_vars` provides the submitted form values as a `MultiParams` object on POST and is `None` on GET. Use it for asynchronous checks before constructing the form. The request body has already been read.
 
+(preview-batch)=
+### preview_batch()
+
+Implement the optional `preview_batch()` method to show a live sample below your enrichment’s form. Datasette Enrichments fetches the sample and displays the result in the dialog and on the standalone page.
+
+For example, an enrichment that splits a comma-separated list of tags into related rows can preview the output using the same `split_tags()` function as its job.
+
+```python
+    async def preview_batch(self, rows, config):
+        from datasette_enrichments import Preview
+
+        column = config.get("source_column")
+        if not column:
+            return None
+
+        output = []
+        errors = {}
+        for index, row in enumerate(rows, start=1):
+            try:
+                tags = split_tags(row[column])
+            except ValueError as ex:
+                errors[index] = str(ex)
+                continue
+            output.extend([row["id"], tag] for tag in tags)
+
+        return Preview(
+            columns=["parent_id", "tag"],
+            rows=output,
+            summary=f"{len(output)} tags from {len(rows)} articles",
+            errors=errors,
+        )
+```
+
+#### The Preview dataclass
+
+`datasette_enrichments.Preview` is a Python dataclass. The first two fields are required. The last two are optional.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `columns` | `list[str]` | Column headings in display order. |
+| `rows` | `list[list[str \| int \| float \| bool \| bytes \| None]]` | Output rows in display order. Each row has one cell per column. Use `None` for SQL NULL. Bytes are displayed as `(binary)`. |
+| `summary` | `str` | Plain text describing what would happen to the sample. Defaults to an empty string. |
+| `errors` | `dict[int, str]` | Plain-text error messages keyed by the **1-based input position** in `rows` passed to the method. Defaults to a new empty dictionary. |
+
+One input can produce zero, one or many output rows. For example, if the first article has three tags and the second has malformed data, return three rows and use `errors={2: "Invalid tags"}`. Include key columns in your output when they help identify the source. For a summary alone, return `Preview(columns=[], rows=[], summary=...)`.
+
+Return `None` to hide the panel while a required setting is empty. Raise `ValueError` with a short, user-facing message for a configuration problem. Use `errors` for individual inputs so people can still see the successful results. All content is rendered as text.
+
+#### Inputs and limits
+
+The method can request any subset of `rows`, `pks`, `config`, `db`, `table`, `datasette`, `request` and `actor_id` by name. There is no job ID. The first five matching rows are supplied as dictionaries, using the same filters and column names as `enrich_batch()`. Interactive sorting, pagination and column selection are ignored. `pks` is a list of key column names or `["rowid"]`. Set `preview_sample_size` on the class to sample more or fewer rows, up to 100.
+
+`config` contains the current public WTForms field values, including repeated choices. Core binds the form and checks select choices without calling `form.validate()`. A field such as an output name can still be blank. Passwords, hidden controls, file inputs and enrichment secrets are excluded. Check the inputs you need and share read-only conversion functions between the preview and the job.
+
+The preview runs automatically on opening a form, including a prefilled link, and after edits. Keep it fast and read-only. Never write data, make paid requests or run an unbounded user program here. A plugin that calls an external service could preview the prompt it would send. The method runs inside the Datasette process and the plugin is responsible for avoiding side effects. Check the requesting actor’s permissions before reading additional tables. Core checks the source table and the `enrichments` permission and never calls `initialize()`, `enrich_batch()` or `finalize()` for a preview.
+
+The browser displays up to 10 output rows, 12 columns and 500 characters per cell. For potentially large expansions, compute a summary and return at most 11 rows so the UI can indicate that more results exist. Keep the summary specific to the sample.
+
 ### Documenting an enrichment for Datasette Agent
 
 The optional `register_agent_tools` hook provides `enrichment_docs` and `suggest_enrichment` when [datasette-agent](https://github.com/datasette/datasette-agent) is installed. Both use the form returned by `get_config_form()` with the current actor and `post_vars=None`. Keep that code read-only. Supply labels, descriptions, defaults and choices on your WTForms fields so Agent can discover them for the selected table.

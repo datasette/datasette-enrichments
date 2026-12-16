@@ -8,6 +8,8 @@ from datasette.utils import (
 import json
 import urllib.parse
 
+from .utils import shareable_field
+
 
 async def check_permissions(datasette, request, database):
     if not await datasette.allowed(
@@ -164,6 +166,14 @@ async def filtered_rows(datasette, database, table, request):
     return response.json()
 
 
+async def form_values(request):
+    # Preserve repeated names from multi-selects and checkbox lists.
+    body = await request.post_body()
+    return MultiParams(
+        urllib.parse.parse_qs(body.decode("utf-8"), keep_blank_values=True)
+    )
+
+
 async def enrichment_view(datasette, request):
     from . import get_enrichments
 
@@ -179,13 +189,7 @@ async def enrichment_view(datasette, request):
         raise NotFound("Enrichment not found")
 
     filtered_data = await filtered_rows(datasette, database, table, request)
-    post_vars = None
-    if request.method == "POST":
-        # Preserve repeated names from multi-selects and checkbox lists.
-        body = await request.post_body()
-        post_vars = MultiParams(
-            urllib.parse.parse_qs(body.decode("utf-8"), keep_blank_values=True)
-        )
+    post_vars = await form_values(request) if request.method == "POST" else None
 
     form_class = await async_call_with_supported_arguments(
         enrichment._get_config_form,
@@ -210,6 +214,11 @@ async def enrichment_view(datasette, request):
         filtered_data=filtered_data,
         enrichment=enrichment,
         enrichment_form=form,
+        preview_fields=(
+            [field.name for field in form or () if shareable_field(field)]
+            if callable(getattr(enrichment, "preview_batch", None))
+            else None
+        ),
     )
 
 

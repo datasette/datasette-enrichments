@@ -258,7 +258,8 @@ async def test_lookup_permissions(datasette):
             "lookup_table": "t",
             "lookup_column": "s",
         }
-        for path in (LOOKUP_PATH, preview):
+        shared = LOOKUP_PATH + "/-/preview"
+        for path in (LOOKUP_PATH, preview, shared):
             assert (await ds.client.post(path, data=LOOKUP_FORM)).status_code == 403
             # The editor cannot use the denied table as a source either.
             denied = path.replace("/t/", "/has_50_rows/")
@@ -267,6 +268,10 @@ async def test_lookup_permissions(datasette):
 
         response = await ds.client.post(preview, data=LOOKUP_FORM, actor=actor)
         assert response.status_code == 403
+        # The shared preview rejects hidden tables at the form choices step.
+        response = await ds.client.post(shared, data=LOOKUP_FORM, actor=actor)
+        assert response.status_code == 400
+        assert "has_50_rows" not in response.text
         response = await ds.client.post(LOOKUP_PATH, data=LOOKUP_FORM, actor=actor)
         assert response.status_code == 200
         assert 'role="alert"' in response.text

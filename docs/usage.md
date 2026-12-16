@@ -11,7 +11,9 @@ To enrich a single row, open its row page and select "Enrich this row" from the 
 
 The dialog shows how many rows you have selected and lists the built-in **Resolve foreign keys** enrichment and any additional enrichments provided by installed plugins.
 
-Select an enrichment, enter your settings and click "Enrich data" to start the enrichment running.
+Select an enrichment and enter your settings. Enrichments with a **Preview** show sample results as you edit the form. The preview normally uses the first five matching rows. For example, an enrichment that expands a JSON array can show several output rows per input. The preview shows up to ten output rows and flags any errors by position in the input sample.
+
+Click **Enrich data** to start the job for the full selection.
 
 Enrichments can take between several seconds and several minutes to run, depending on the number of rows and the complexity of the enrichment.
 

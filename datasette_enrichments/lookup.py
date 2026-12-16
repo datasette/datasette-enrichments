@@ -1,6 +1,6 @@
 from datasette.utils import decode_write_json_cell, escape_sqlite
 
-from . import Enrichment
+from . import Enrichment, Preview
 from .utils import pks_for_rows
 
 
@@ -95,6 +95,42 @@ class Lookup(Enrichment):
         from .lookup_form import lookup_form
 
         return await lookup_form(datasette, db, table, request, post_vars)
+
+    preview_sample_size = 100
+
+    async def preview_batch(self, datasette, request, db, table, config, rows):
+        from .lookup_form import lookup_preview
+
+        if not all(
+            config.get(field)
+            for field in (
+                "source_column",
+                "lookup_table",
+                "lookup_column",
+                "output_column",
+            )
+        ):
+            return None
+        result = await lookup_preview(datasette, request, db, table, config, rows)
+        action = "Fill empty values in" if result["exists"] else "Add"
+        output = config["output_column"]
+        target = f"{config['lookup_table']}.{result['pk']}"
+        counts = result["counts"]
+        parts = [f"{counts['matched']} matched"]
+        for label in ("missing", "ambiguous"):
+            if counts[label]:
+                parts.append(f"{counts[label]} {label}")
+        if result["skipped"]:
+            parts.append(f"{result['skipped']} skipped")
+        problems = {"missing": "No match", "ambiguous": "Multiple matches"}
+        return Preview(
+            columns=[config["source_column"], output],
+            rows=[
+                [example["value"], problems.get(example["status"], example["id"])]
+                for example in result["examples"]
+            ],
+            summary=f"{action} {output} referencing {target}\n" + " · ".join(parts),
+        )
 
     async def initialize(self, db, table, config):
         pk, exists = await validate_lookup(db, table, config)

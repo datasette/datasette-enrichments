@@ -237,7 +237,7 @@ async def test_lookup_link_preview_and_run(page, datasette):
         "&lookup_column=name&output_column=label_id"
     )
     dialog = page.locator("dialog.enrichment-dialog")
-    preview = dialog.locator("#lookup-preview")
+    preview = dialog.locator(".enrichment-preview")
     await expect(preview).to_contain_text("1 matched")
     await expect(preview).to_contain_text("hello")
     await dialog.get_by_label("Matching column").select_option("id")

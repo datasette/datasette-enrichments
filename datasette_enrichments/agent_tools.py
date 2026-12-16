@@ -12,6 +12,7 @@ from datasette_agent.tools import AgentTool
 from markupsafe import Markup
 
 from . import get_enrichments
+from .utils import shareable_field
 
 
 def get_agent_tools():
@@ -80,20 +81,6 @@ async def _target(datasette, actor, database, table):
     return db
 
 
-def _editable(field):
-    attrs = field.render_kw or {}
-    # Mirror the dialog's exclusion of controls that cannot be shared by URL.
-    excluded = {"hidden", "password", "file", "button", "submit", "reset", "image"}
-    return not (
-        getattr(field.widget, "input_type", "") in excluded
-        or str(attrs.get("type", "")).lower() in excluded
-        or attrs.get("disabled")
-        or re.search(
-            r"password|secret|api[_-]?key|token|credential", field.name, re.IGNORECASE
-        )
-    )
-
-
 def _field_doc(field):
     attrs = field.render_kw or {}
     doc = {"label": str(field.label.text), "type": field.type}
@@ -143,7 +130,7 @@ async def _describe(datasette, actor, db, table, enrichment):
         post_vars=None,
     )
     form = form_class() if form_class else ()
-    fields = {field.name: _field_doc(field) for field in form if _editable(field)}
+    fields = {field.name: _field_doc(field) for field in form if shareable_field(field)}
     doc = {
         "slug": enrichment.slug,
         "name": enrichment.name,
@@ -154,7 +141,7 @@ async def _describe(datasette, actor, db, table, enrichment):
         doc["instructions"] = enrichment.agent_docs
     if getattr(form, "lookup_targets", None) is not None:
         doc["lookup_targets"] = form.lookup_targets
-    if enrichment.secret or any(not _editable(field) for field in form):
+    if enrichment.secret or any(not shareable_field(field) for field in form):
         doc["manual_fields"] = (
             "Private or non-editable fields are omitted. Complete any credentials in Datasette."
         )

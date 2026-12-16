@@ -9,7 +9,8 @@ from wtforms import Form, SelectField, StringField
 from wtforms.validators import ValidationError
 
 from .lookup import lookup_matches, validate_lookup
-from .views import check_permissions, filtered_rows
+from .preview import sample_rows
+from .views import check_permissions
 
 
 async def _check_source(datasette, db, table, actor):
@@ -117,6 +118,7 @@ async def lookup_form(datasette, db, table, request, post_vars):
 
 
 async def preview(datasette, request):
+    """Serve the original lookup-specific response for older clients."""
     database = request.url_vars["database"]
     table = tilde_decode(request.url_vars["table"])
     await check_permissions(datasette, request, database)
@@ -125,20 +127,23 @@ async def preview(datasette, request):
     db = datasette.get_database(database)
     await _check_source(datasette, db, table, request.actor)
     config = await request.post_vars()
+    try:
+        rows = await sample_rows(datasette, request, database, table, 100)
+        result = await lookup_preview(datasette, request, db, table, config, rows)
+    except ValueError as ex:
+        return Response.json({"error": str(ex)}, status=400)
+    return Response.json(result, headers={"Cache-Control": "no-store"})
+
+
+async def lookup_preview(datasette, request, db, table, config, rows):
     other = config.get("lookup_table")
     if not other or not await datasette.allowed(
         action="view-table",
         actor=request.actor,
-        resource=TableResource(database, other),
+        resource=TableResource(db.name, other),
     ):
         raise Forbidden("Permission denied for this table")
-    try:
-        pk, exists = await validate_lookup(db, table, config)
-    except ValueError as ex:
-        return Response.json({"error": str(ex)}, status=400)
-
-    data = await filtered_rows(datasette, database, table, request)
-    rows = data["rows"][:100]
+    pk, exists = await validate_lookup(db, table, config)
     source, output = config["source_column"], config["output_column"]
     keys = [
         row[source]
@@ -159,13 +164,11 @@ async def preview(datasette, request):
                     "id": str(found[0])[:100] if len(found) == 1 else None,
                 }
             )
-    return Response.json(
-        {
-            "pk": pk,
-            "exists": exists,
-            "sampled": len(rows),
-            "skipped": len(rows) - len(keys),
-            "counts": counts,
-            "examples": examples,
-        }
-    )
+    return {
+        "pk": pk,
+        "exists": exists,
+        "sampled": len(rows),
+        "skipped": len(rows) - len(keys),
+        "counts": counts,
+        "examples": examples,
+    }

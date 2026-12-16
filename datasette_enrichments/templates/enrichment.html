@@ -81,6 +81,17 @@
       {% endfor %}
     </div>
   {% endif %}
+  {% if preview_fields is defined and preview_fields is not none %}
+    <link rel="stylesheet" href="{{ static('preview.css', plugin='datasette-enrichments') }}">
+    <section class="enrichment-preview" aria-label="Preview" data-fields="{{ preview_fields|tojson|forceescape }}" hidden>
+      <div class="preview-heading">
+        <strong>Preview</strong>
+        <span role="status"></span>
+      </div>
+      <div class="preview-body"></div>
+    </section>
+    <script src="{{ static('preview.js', plugin='datasette-enrichments') }}"></script>
+  {% endif %}
   {% if not dialog %}
     <p><input type="submit" value="Enrich data"></p>
   {% endif %}

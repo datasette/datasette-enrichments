@@ -2,7 +2,7 @@ from abc import ABC, abstractmethod
 import asyncio
 import datetime
 from datasette import hookimpl
-from datasette.permissions import Action, PermissionSQL
+from datasette.permissions import Action
 from datasette.resources import DatabaseResource
 from datasette.utils import async_call_with_supported_arguments, tilde_encode
 from datasette_secrets import Secret, get_secret
@@ -15,6 +15,8 @@ import urllib
 from datasette.plugins import pm
 from markupsafe import Markup, escape
 from . import views
+from .preview import Preview as Preview
+from .preview import preview_view
 from wtforms import PasswordField
 from wtforms.validators import DataRequired
 from .utils import mark_job_complete, pks_for_rows
@@ -23,6 +25,7 @@ from . import hookspecs
 
 from datasette.utils import await_me_maybe
 
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, List, Optional, Tuple, Union
 
 if TYPE_CHECKING:
@@ -207,6 +210,11 @@ class Enrichment(ABC):
     description: str = ""  # Short description of this enrichment
     agent_docs: str = ""  # Extra configuration guidance available on demand
     secret: Optional[Secret] = None
+
+    # Opt in by implementing async def preview_batch(self, rows, config, ...).
+    # A preview is never inferred by running a job with side effects.
+    preview_batch: Callable[..., Awaitable[Preview | None]] | None = None
+    preview_sample_size: int = 5
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -535,6 +543,11 @@ def register_routes():
 
     return [
         (r"^/-/enrich/(?P<database>[^/]+)/(?P<table>[^/]+)/lookup/preview$", preview),
+        # Leave plugin-specific /preview routes alone.
+        (
+            r"^/-/enrich/(?P<database>[^/]+)/(?P<table>[^/]+)/(?P<enrichment>[^/]+)/-/preview$",
+            preview_view,
+        ),
         # Job management
         (r"^/-/enrich/(?P<database>[^/]+)/-/jobs$", views.list_jobs_view),
         (r"^/-/enrich/(?P<database>[^/]+)/-/jobs/(?P<job_id>[0-9]+)$", views.job_view),

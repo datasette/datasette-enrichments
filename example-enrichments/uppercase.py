@@ -25,6 +25,20 @@ class Uppercase(Enrichment):
 
         return ConfigForm
 
+    async def preview_batch(self, db, rows, pks, config):
+        from datasette_enrichments import Preview
+
+        columns = config.get("columns") or []
+        if not columns:
+            return None
+        # Use SQLite upper(), which handles non-ASCII text differently from Python.
+        sql = "select " + ", ".join("upper(?)" for _ in columns)
+        output = []
+        for row in rows:
+            result = (await db.execute(sql, [row[col] for col in columns])).first()
+            output.append([row[pk] for pk in pks] + list(result))
+        return Preview(columns=[*pks, *columns], rows=output)
+
     async def enrich_batch(
         self,
         datasette,

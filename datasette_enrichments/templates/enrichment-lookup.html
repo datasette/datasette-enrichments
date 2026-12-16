@@ -7,39 +7,11 @@
 {% endblock %}
 
 {% block below_form %}
-<style>
-  #lookup-preview {
-    border: 1px solid #ccdcef;
-    border-radius: 8px;
-    margin-top: 14px;
-    padding: 12px 14px;
-    color: var(--ink, #172337);
-    background-color: #f5f9ff;
-    font-size: .85rem;
-    max-width: 770px;
-    line-height: 1.5;
-    overflow-wrap: anywhere;
-  }
-  #lookup-preview[hidden] { display: none; }
-  #lookup-preview strong { font-weight: 600; }
-  #lookup-preview .lookup-counts { margin-top: 4px; color: #43546c; }
-  #lookup-preview .lookup-example {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-    gap: 12px;
-    margin-top: 6px;
-    padding-top: 6px;
-    border-top: 1px solid #d9e5f5;
-  }
-  #lookup-preview .lookup-problem { color: #953e07; }
-</style>
-<div id="lookup-preview" role="status" hidden></div>
 <script id="lookup-targets" type="application/json">{{ enrichment_form.lookup_targets|tojson }}</script>
 <script>
 (() => {
   const targets = JSON.parse(document.getElementById("lookup-targets").textContent);
-  const preview = document.getElementById("lookup-preview");
-  const form = preview.parentElement.querySelector("form:has([name=lookup_table])");
+  const form = document.getElementById("lookup-targets").parentElement.querySelector("form:has([name=lookup_table])");
   const {source_column: source, lookup_table: table, lookup_column: column,
          output_column: output} = form.elements;
   if (!Object.keys(targets).length) {
@@ -80,71 +52,8 @@
     }
   }
 
-  function add(tag, text, className) {
-    const element = document.createElement(tag);
-    element.textContent = text;
-    if (className) element.className = className;
-    preview.append(element);
-    return element;
-  }
-  const url = new URL(form.action);
-  url.pathname += "/preview";
-  let pending, timer;
-  function update() {
-    pending?.abort();
-    clearTimeout(timer);
-    preview.replaceChildren();
-    preview.hidden = !output.value.trim() || !table.value || !column.value;
-    if (preview.hidden) return;
-    timer = setTimeout(load, 150);
-  }
-
-  async function load() {
-    if (!form.isConnected) return;
-    pending = new AbortController();
-    const signal = pending.signal;
-    preview.textContent = "Checking matches…";
-    try {
-      const response = await fetch(url, {
-        method: "POST",
-        body: new URLSearchParams(new FormData(form)),
-        signal
-      });
-      const data = await response.json();
-      if (signal.aborted) return;
-      preview.replaceChildren();
-      if (data.error) {
-        add("strong", data.error, "lookup-problem");
-        return;
-      }
-      const {pk, exists, sampled, skipped, counts, examples} = data;
-      const action = exists ? "Fill empty values in " : "Add ";
-      add("strong", action + output.value + " referencing " + table.value + "." + pk);
-      const parts = [(counts.matched || 0) + " matched"];
-      if (counts.missing) parts.push(counts.missing + " missing");
-      if (counts.ambiguous) parts.push(counts.ambiguous + " ambiguous");
-      if (skipped) parts.push(skipped + " skipped");
-      add("div", "Sample of " + sampled + (sampled === 1 ? " row" : " rows") + " · " + parts.join(" · "), "lookup-counts");
-      for (const example of examples) {
-        const item = add("div", "", "lookup-example");
-        const key = document.createElement("span");
-        key.textContent = example.value;
-        const value = document.createElement("span");
-        if (example.status === "matched") value.textContent = example.id;
-        else {
-          value.className = "lookup-problem";
-          value.textContent = example.status === "ambiguous" ? "Multiple matches" : "No match";
-        }
-        item.append(key, "→", value);
-      }
-    } catch (error) {
-      if (!signal.aborted) preview.textContent = "Preview unavailable. Check your settings and try again.";
-    }
-  }
   setTarget(true);
-  source.onchange = table.onchange = () => { setTarget(false); update(); };
-  column.onchange = output.oninput = update;
-  update();
+  source.onchange = table.onchange = () => setTarget(false);
 })();
 </script>
 {% endblock %}
