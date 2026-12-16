@@ -14,7 +14,7 @@ Potential use-cases for enrichments include:
 - Fetching data from a URL and populating a column with the result
 - Executing OCR against a linked image or PDF file
 
-Documentation for this plugin lives at **[enrichments.datasette.io](https://enrichments.datasette.io/)**.
+Documentation for the stable release of this plugin lives at **[enrichments.datasette.io](https://enrichments.datasette.io/)**. Documentation for the latest alpha release is at [enrichments.datasette.io/en/latest/](https://enrichments.datasette.io/en/latest/).
 
 ## Development
 
