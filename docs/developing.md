@@ -250,7 +250,9 @@ The browser displays up to 10 output rows, 12 columns and 500 characters per cel
 
 ### Documenting an enrichment for Datasette Agent
 
-The optional `register_agent_tools` hook provides `enrichment_docs` and `suggest_enrichment` when [datasette-agent](https://github.com/datasette/datasette-agent) is installed. Both use the form returned by `get_config_form()` with the current actor and `post_vars=None`. Keep that code read-only. Supply labels, descriptions, defaults and choices on your WTForms fields so Agent can discover them for the selected table.
+The optional `register_agent_tools` hook provides `enrichment_docs` and `suggest_enrichment` when [datasette-agent](https://github.com/datasette/datasette-agent) is installed. With no arguments, `enrichment_docs()` returns a guide and the installed enrichments’ names, slugs, descriptions and optional `agent_docs`. It skips form construction. Passing just a `slug` limits the catalog to one enrichment.
+
+When given a database and table, both tools use the form returned by `get_config_form()` with the current actor and `post_vars=None`. Keep that code read-only. Supply labels, descriptions, defaults and choices on your WTForms fields so Agent can discover them for the selected table.
 
 Add an `agent_docs` string to your `Enrichment` subclass for details the form alone cannot convey, such as the syntax of a mapping or a relationship between fields.
 

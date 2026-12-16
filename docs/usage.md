@@ -47,7 +47,9 @@ The `?country=US` filter selects rows in the table. The options after `#enrich/u
 
 If you also have [datasette-agent](https://github.com/datasette/datasette-agent) installed, you can ask it to prepare an enrichment. For example, try “On shop.orders, match country to countries.name and fill country_id for orders where qty is at least 2. Show me the form.”
 
-Agent can call `enrichment_docs` to discover the installed enrichments, their instructions and the choices available for your table. It can request just one enrichment by its slug. These details are loaded only when the tool is called.
+Agent can call `enrichment_docs()` to learn how enrichments work and see a catalog of installed enrichments. This guide is available if you can enrich at least one visible table. It loads only when requested.
+
+Calling `enrichment_docs(database="shop", table="orders", slug="lookup")` adds the form details for that table, including which source columns and lookup tables you can choose. Agent can omit `slug` to see all the forms for a table.
 
 The `suggest_enrichment` tool returns a **Review** link with your filters and form settings. Check the selected rows and settings in the dialog, enter any required secrets there, then click **Enrich data** to start the job. Both tools use your Datasette permissions. Neither starts a job.
 

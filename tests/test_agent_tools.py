@@ -29,9 +29,11 @@ async def call(ds, name, *, actor=ROOT, database="data", table="t", **arguments)
 
     db = ds.get_database("data")
     before = await db.execute_fn(dump)
-    result = await tools[name].fn(
-        datasette=ds, actor=actor, database=database, table=table, **arguments
-    )
+    if database is not None:
+        arguments["database"] = database
+    if table is not None:
+        arguments["table"] = table
+    result = await tools[name].fn(datasette=ds, actor=actor, **arguments)
     assert await db.execute_fn(dump) == before
     assert not hasattr(ds, "_initialize_called_with")
     return json.loads(result)
@@ -39,6 +41,7 @@ async def call(ds, name, *, actor=ROOT, database="data", table="t", **arguments)
 
 async def test_tool_descriptions_keep_plugin_details_out_of_initial_context(datasette):
     tools = {tool.name: tool for tool in await get_agent_tools(datasette)}
+    assert not tools["enrichment_docs"].input_schema.get("required")
     for name in ("enrichment_docs", "suggest_enrichment"):
         tool = tools[name]
         assert {"database", "table", "slug"} <= tool.input_schema["properties"].keys()
@@ -47,6 +50,39 @@ async def test_tool_descriptions_keep_plugin_details_out_of_initial_context(data
         assert "Convert selected columns to uppercase" not in initial
         assert "STRING_SECRET" not in initial
         assert "lookup_targets" not in initial
+
+
+async def test_docs_without_arguments_teach_the_workflow(datasette, monkeypatch):
+    async def unexpected_form(self):
+        pytest.fail("General documentation should not build table-specific forms")
+
+    monkeypatch.setattr(Lookup, "get_config_form", unexpected_form)
+    docs = await call(datasette, "enrichment_docs", database=None, table=None)
+    assert docs["ok"] is True
+    for term in ("suggest_enrichment", "filters", "options"):
+        assert term in docs["guide"]
+    assert "columns" not in docs
+    by_slug = {item["slug"]: item for item in docs["enrichments"]}
+    assert set(docs["slugs"]) == by_slug.keys()
+    assert {"lookup", "uppercasedemo"} <= by_slug.keys()
+    assert (
+        by_slug["uppercasedemo"]["description"]
+        == "Convert selected columns to uppercase"
+    )
+    assert by_slug["lookup"]["instructions"] == Lookup.agent_docs
+    for item in docs["enrichments"]:
+        assert not {"fields", "lookup_targets", "columns"}.intersection(item)
+    lookup = await call(
+        datasette, "enrichment_docs", database=None, table=None, slug="lookup"
+    )
+    assert lookup["enrichments"] == [by_slug["lookup"]]
+
+
+@pytest.mark.parametrize("database,table", [("data", None), (None, "t")])
+async def test_docs_require_a_complete_target(datasette, database, table):
+    docs = await call(datasette, "enrichment_docs", database=database, table=table)
+    assert docs["ok"] is False and docs["error"]
+    assert "enrichments" not in docs
 
 
 async def test_docs_describe_installed_enrichments_and_their_forms(datasette):
@@ -250,12 +286,25 @@ async def test_tools_require_both_enrichment_and_table_access(datasette):
     ds = Datasette(
         [datasette.get_database("data").path],
         config={
-            "permissions": {"enrichments": editor},
+            "permissions": {
+                "enrichments": {"id": ["editor", "blocked"]},
+                "view-table": {"id": ["editor", "reader"]},
+            },
             "databases": {"data": {"tables": {"has_50_rows": {"allow": False}}}},
         },
     )
     await ds.invoke_startup()
     try:
+        general = await call(
+            ds, "enrichment_docs", actor=editor, database=None, table=None
+        )
+        assert general["ok"] is True
+        for actor_id in ("blocked", "reader"):
+            denied = await call(
+                ds, "enrichment_docs", actor={"id": actor_id}, database=None, table=None
+            )
+            assert denied["ok"] is False
+            assert not {"guide", "slugs", "enrichments"}.intersection(denied)
         docs = await call(ds, "enrichment_docs", actor=editor, slug="lookup")
         assert docs["ok"] is True
         assert "has_50_rows" not in json.dumps(docs)

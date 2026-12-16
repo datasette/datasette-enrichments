@@ -2,6 +2,7 @@
 
 import json
 import re
+from importlib.resources import files
 from urllib.parse import urlencode
 
 from datasette import Forbidden
@@ -11,7 +12,7 @@ from datasette_agent.tools import AgentTool
 from markupsafe import Markup
 
 from . import get_enrichments
-from .permissions import can_enrich
+from .permissions import can_enrich, visible_tables
 from .utils import shareable_field
 
 
@@ -21,11 +22,10 @@ def get_agent_tools():
     return [
         AgentTool(
             name="enrichment_docs",
-            description="Get enrichment documentation for a table. Omit slug or leave it blank for all, or request one slug.",
+            description="Learn how to use enrichments. Call with no arguments for a guide and catalog, or with database and table for form fields. Optional slug selects one.",
             input_schema={
                 "type": "object",
                 "properties": {**target, "slug": {"type": "string"}},
-                "required": ["database", "table"],
             },
             fn=enrichment_docs,
         ),
@@ -71,6 +71,28 @@ async def _target(datasette, actor, database, table):
     ):
         raise SuggestionError("Choose a writable table you can view and enrich.")
     return db
+
+
+async def _can_discover(datasette, actor):
+    for database, db in datasette.databases.items():
+        if database == "_internal" or not db.is_mutable:
+            continue
+        if await can_enrich(datasette, actor, database) and await visible_tables(
+            datasette, actor, db
+        ):
+            return True
+    return False
+
+
+def _overview(enrichment):
+    doc = {
+        "slug": enrichment.slug,
+        "name": enrichment.name,
+        "description": Markup(str(enrichment.description)).striptags(),
+    }
+    if enrichment.agent_docs:
+        doc["instructions"] = enrichment.agent_docs
+    return doc
 
 
 def _field_doc(field):
@@ -122,15 +144,10 @@ async def _describe(datasette, actor, db, table, enrichment):
         post_vars=None,
     )
     form = form_class() if form_class else ()
-    fields = {field.name: _field_doc(field) for field in form if shareable_field(field)}
-    doc = {
-        "slug": enrichment.slug,
-        "name": enrichment.name,
-        "description": Markup(str(enrichment.description)).striptags(),
-        "fields": fields,
+    doc = _overview(enrichment)
+    doc["fields"] = {
+        field.name: _field_doc(field) for field in form if shareable_field(field)
     }
-    if enrichment.agent_docs:
-        doc["instructions"] = enrichment.agent_docs
     if getattr(form, "lookup_targets", None) is not None:
         doc["lookup_targets"] = form.lookup_targets
     if enrichment.secret or any(not shareable_field(field) for field in form):
@@ -158,21 +175,34 @@ async def _describe_enrichments(datasette, actor, db, table, enrichments):
 
 async def _unknown_enrichment(datasette, actor, db, table, installed):
     # Use the same form permissions as discovery when suggesting alternatives.
-    docs = await _describe_enrichments(datasette, actor, db, table, installed.values())
+    if db is None:
+        slugs = list(installed)
+    else:
+        docs = await _describe_enrichments(
+            datasette, actor, db, table, installed.values()
+        )
+        slugs = [doc["slug"] for doc in docs if not doc.get("unavailable")]
     return json.dumps(
         {
             "ok": False,
             "error": "Unknown enrichment. Retry enrichment_docs with one of the listed slugs or leave the slug blank for all.",
-            "slugs": [doc["slug"] for doc in docs if not doc.get("unavailable")],
+            "slugs": slugs,
         }
     )
 
 
-async def enrichment_docs(datasette, actor, database, table, slug=None):
-    try:
-        db = await _target(datasette, actor, database, table)
-    except SuggestionError as ex:
-        return _error(str(ex))
+async def enrichment_docs(datasette, actor, database=None, table=None, slug=None):
+    if database in (None, "") and table in (None, ""):
+        if not await _can_discover(datasette, actor):
+            return _error("You need access to a writable table you can enrich.")
+        db = None
+    elif not database or not table:
+        return _error("Supply database and table together, or omit both for a guide.")
+    else:
+        try:
+            db = await _target(datasette, actor, database, table)
+        except SuggestionError as ex:
+            return _error(str(ex))
     installed = await get_enrichments(datasette)
     # Some models supply an empty string for an omitted optional argument.
     if isinstance(slug, str):
@@ -183,15 +213,27 @@ async def enrichment_docs(datasette, actor, database, table, slug=None):
         enrichments = [installed[slug]]
     else:
         return await _unknown_enrichment(datasette, actor, db, table, installed)
-    docs = await _describe_enrichments(datasette, actor, db, table, enrichments)
+    if db is None:
+        # General discovery needs no table data or third-party form construction.
+        docs = [_overview(enrichment) for enrichment in enrichments]
+        context = {
+            "guide": files(__package__)
+            .joinpath("agent_guide.md")
+            .read_text(encoding="utf-8")
+        }
+    else:
+        docs = await _describe_enrichments(datasette, actor, db, table, enrichments)
+        context = {
+            "columns": await db.table_columns(table),
+            "usage": "Call suggest_enrichment with a slug, options keyed by field name, and optional Datasette column filters. Use arrays for multi-selects and booleans for checkboxes. Unspecified options use the form defaults. Only the user can start a job.",
+        }
     return json.dumps(
         {
             "ok": True,
+            **context,
             # Agent may shorten long lists. Keep the full set of slugs discoverable.
             "slugs": [doc["slug"] for doc in docs],
-            "columns": await db.table_columns(table),
             "enrichments": docs,
-            "usage": "Call suggest_enrichment with a slug, options keyed by field name, and optional Datasette column filters. Use arrays for multi-selects and booleans for checkboxes. Unspecified options use the form defaults. Only the user can start a job.",
         },
         separators=(",", ":"),
         default=str,
