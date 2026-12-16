@@ -317,6 +317,10 @@ async def suggest_enrichment(
             "path": path,
             "row_count": count,
             "_html": str(html),
-            "message": "Review link shown. No job started. You can open path with show_in_panel.",
+            "message": (
+                "Review link shown. No job started. If the user asked to see the form "
+                "and show_in_panel is available, call it with the returned path "
+                "unchanged, including any filters and the entire #enrich/ fragment."
+            ),
         }
     )
