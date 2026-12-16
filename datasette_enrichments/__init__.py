@@ -114,52 +114,54 @@ async def set_job_status(
     allowed_statuses: Optional[Tuple[str]] = None,
     message: Optional[str] = None,
 ):
-    if allowed_statuses:
-        # First check the current status
-        current_status = (
-            await db.execute(
+    def update(conn):
+        if allowed_statuses:
+            row = conn.execute(
                 "select status from _enrichment_jobs where id = ?", (job_id,)
+            ).fetchone()
+            if row is None:
+                raise ValueError(f"Job {job_id} not found")
+            if row[0] not in allowed_statuses:
+                raise ValueError(
+                    f"Job {job_id} is in status {row[0]}, not in {allowed_statuses}"
+                )
+
+        if status == "cancelled" and message:
+            conn.execute(
+                "update _enrichment_jobs set status = ?, cancel_reason = ? where id = ?",
+                (status, message, job_id),
             )
-        ).first()[0]
-        if current_status not in allowed_statuses:
-            raise ValueError(
-                f"Job {job_id} is in status {current_status}, not in {allowed_statuses}"
+        else:
+            conn.execute(
+                "update _enrichment_jobs set status = ? where id = ?", (status, job_id)
             )
-    await db.execute_write(
-        """
-        update _enrichment_jobs
-        set status = :status
-        {}
-        where id = :job_id
-    """.format(
-            ", cancel_reason = :cancel_reason"
-            if (message and status == "cancelled")
-            else ""
-        ),
-        {"status": status, "job_id": job_id, "cancel_reason": message},
-    )
-    progress_message = status
-    if message:
-        progress_message += ": " + message
-    await record_progress(db, job_id, 0, 0, progress_message)
+        progress_message = f"{status}: {message}" if message else status
+        _record_progress(conn, job_id, 0, 0, progress_message)
+
+    # Polling clients must see the status and its history entry together.
+    await db.execute_write_fn(update)
 
 
-async def record_progress(db, job_id, success_count, error_count, message=""):
-    await db.execute_write(
+def _record_progress(conn, job_id, success_count, error_count, message):
+    conn.execute(
         """
         insert into _enrichment_progress (
             job_id, timestamp_ms_2025, success_count, error_count, message
-        ) values (
-            :job_id, :timestamp_ms_2025, :success_count, :error_count, {}
-        )
-    """.format(":message" if message else "null"),
-        {
-            "job_id": job_id,
-            "timestamp_ms_2025": int(time.time() * 1000) - JAN_1_2025_EPOCH,
-            "success_count": success_count,
-            "error_count": error_count,
-            "message": message,
-        },
+        ) values (?, ?, ?, ?, ?)
+        """,
+        (
+            job_id,
+            int(time.time() * 1000) - JAN_1_2025_EPOCH,
+            success_count,
+            error_count,
+            message or None,
+        ),
+    )
+
+
+async def record_progress(db, job_id, success_count, error_count, message=""):
+    await db.execute_write_fn(
+        lambda conn: _record_progress(conn, job_id, success_count, error_count, message)
     )
 
 

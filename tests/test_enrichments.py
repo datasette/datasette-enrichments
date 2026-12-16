@@ -1,4 +1,5 @@
 import asyncio
+from datasette_enrichments import ensure_tables, set_job_status
 from datasette_enrichments.utils import wait_for_job
 from datasette.app import Datasette
 from datasette.utils import tilde_encode
@@ -531,6 +532,29 @@ async def test_enrichments_pause_resume_cancel_buttons(datasette):
             "message": "cancelled: by root",
         },
     ]
+
+
+@pytest.mark.asyncio
+async def test_cancellation_rolls_back_if_history_write_fails(datasette):
+    db = datasette.get_database("data")
+    await ensure_tables(db)
+    await db.execute_write(
+        "insert into _enrichment_jobs (id, status) values (1, 'running')"
+    )
+    await db.execute_write("""
+        create trigger reject_history before insert on _enrichment_progress
+        begin
+            select raise(abort, 'history write failed');
+        end
+    """)
+
+    with pytest.raises(sqlite3.IntegrityError, match="history write failed"):
+        await set_job_status(db, 1, "cancelled", message="stop")
+
+    # A separate reader must still see the original status and reason.
+    assert datasette._test_db.execute(
+        "select status, cancel_reason from _enrichment_jobs where id = 1"
+    ).fetchone() == ("running", None)
 
 
 @pytest.mark.asyncio
