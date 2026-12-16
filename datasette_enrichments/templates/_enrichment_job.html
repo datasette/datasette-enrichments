@@ -2,6 +2,15 @@
 <span class="enrichment-status" data-status="{{ job.status }}">{{ job.status|capitalize }}</span>
 {% endmacro %}
 
+{% macro activity_lines(entries) %}
+  {% for entry in entries %}
+  <li data-seq="{{ entry.seq }}"{% if entry.error %} class="activity-error"{% endif %}>
+    <span class="activity-key" title="{{ entry.key }}">#{{ entry.key }}</span>
+    <span class="activity-message" title="{{ entry.message }}">{{ entry.message }}</span>
+  </li>
+  {% endfor %}
+{% endmacro %}
+
 {% macro rows(job, detail=false) %}
 {% set done = job.done_count or 0 %}
 {% set total = job.row_count or 0 %}

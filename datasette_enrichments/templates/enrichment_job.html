@@ -33,6 +33,14 @@
           {% endfor %}
         </div>
       {% endif %}
+      {% if activity %}
+        <details class="enrichment-history">
+          <summary>Activity{% if job.status in ("finished", "cancelled") %} <span>{{ "{:,}".format(activity|length) }}{% if activity|length < job.done_count %} of {{ "{:,}".format(job.done_count) }}{% endif %} row{% if job.done_count != 1 %}s{% endif %}</span>{% endif %}</summary>
+          <ol class="activity-lines" tabindex="0" aria-label="Row activity">
+            {{ ui.activity_lines(activity) }}
+          </ol>
+        </details>
+      {% endif %}
       <dl class="enrichment-job-facts">
         <dt>Table</dt><dd><a href="{{ table_path }}">{{ database }} / {{ table }}</a></dd>
         {% if job.filter_querystring %}
@@ -53,7 +61,7 @@
       </dl>
     {% endif %}
     {% if messages %}
-      <h3>Activity</h3>
+      <h3>Job events</h3>
       <dl>
         {% for message in messages %}
           <dt>{{ message.timestamp.strftime("%H:%M:%S") }} UTC</dt><dd>{{ message.message }}</dd>

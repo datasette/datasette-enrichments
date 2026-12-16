@@ -1,5 +1,5 @@
 from datasette import Response, NotFound, Forbidden
-from datasette.resources import DatabaseResource
+from datasette.resources import DatabaseResource, TableResource
 from datasette.utils import (
     async_call_with_supported_arguments,
     MultiParams,
@@ -8,6 +8,7 @@ from datasette.utils import (
 import json
 import urllib.parse
 
+from .activity import Activity
 from .utils import shareable_field
 
 
@@ -40,9 +41,13 @@ async def job_view(datasette, request):
     if not await db.table_exists("_enrichment_jobs"):
         raise NotFound("Job not found")
 
+    has_activity = await db.table_exists("_enrichment_activity")
     job = (
         await db.execute(
-            "select * from _enrichment_jobs where id = ? and database_name = ?",
+            f"""select j.*, {"a.data" if has_activity else "null"} as activity
+                from _enrichment_jobs j
+                {"left join _enrichment_activity a on a.job_id = j.id" if has_activity else ""}
+                where j.id = ? and j.database_name = ?""",
             (job_id, database),
         )
     ).first()
@@ -54,28 +59,44 @@ async def job_view(datasette, request):
         job["enrichment"]
     )  # May be None if plugin not installed
 
-    messages = [
-        dict(row)
-        for row in (
-            await db.execute(
-                """
-            select timestamp_ms_2025, message
-            from _enrichment_progress
-            where job_id = ?
-            and message is not null
-            order by id
-            """,
-                (job_id,),
+    refreshing = request.args.get("_status") == job["status"]
+    messages = []
+    if not refreshing:
+        events = await db.execute(
+            """select timestamp_ms_2025, message from _enrichment_progress
+               where job_id = ? and message is not null order by id""",
+            (job_id,),
+        )
+        for event in events:
+            messages.append(
+                {
+                    "timestamp": ms_since_2025_to_datetime(event["timestamp_ms_2025"]),
+                    "message": event["message"],
+                }
             )
-        ).rows
-    ]
-    for message in messages:
-        message["timestamp"] = ms_since_2025_to_datetime(message["timestamp_ms_2025"])
 
     job = dict(job)
     config = json.loads(job["config"] or "{}")
     for key in ("enrichment_secret", "api_key", "api_token"):
         config.pop(key, None)
+    # Restore the archive on opening a job and when it finishes. In between,
+    # only send new lines, with the same cap as the table progress bar.
+    activity = []
+    saved = job.pop("activity")
+    if saved and await datasette.allowed(
+        action="view-table",
+        actor=request.actor,
+        resource=TableResource(database, job["table_name"]),
+    ):
+        archive = Activity(saved)
+        if refreshing:
+            try:
+                after = int(request.args.get("_after", "0"))
+            except ValueError:
+                return Response("Invalid activity cursor", status=400)
+            activity = archive.since(after)
+        else:
+            activity = archive.entries()
     return await render_page(
         datasette,
         request,
@@ -86,6 +107,54 @@ async def job_view(datasette, request):
         config=config,
         enrichment=enrichment,
         messages=messages,
+        activity=activity,
+    )
+
+
+async def table_progress(datasette, request, database, table, cursors=None):
+    """Render just the active panels, also used for the table's polling request."""
+    from . import get_enrichments
+
+    db = datasette.get_database(database)
+    # Join the bounded snapshots to read counts, status and activity together.
+    has_activity = await db.table_exists("_enrichment_activity")
+    params = [database, table]
+    if cursors is None:
+        where = "(status in ('pending', 'running', 'paused') or id = ?)"
+        params.append(request.args.get("_enrichment_job"))
+    else:
+        where = "id in ({})".format(", ".join("?" for _ in cursors))
+        params.extend(cursors)
+    rows = await db.execute(
+        f"""
+        select id, enrichment, status, done_count, row_count, error_count,
+               {"a.data" if has_activity else "null"} as activity
+        from _enrichment_jobs
+        {"left join _enrichment_activity a on a.job_id = id" if has_activity else ""}
+        where database_name = ? and table_name = ? and {where}
+        order by id desc
+        """,
+        params,
+    )
+    jobs = []
+    for row in rows:
+        job = dict(row)
+        activity = Activity(job.pop("activity"))
+        if cursors is None or job["status"] in ("finished", "cancelled"):
+            job["recent"] = activity.recent[-4:]
+        else:
+            job["recent"] = activity.since(cursors[job["id"]])
+        jobs.append(job)
+    if not jobs:
+        return ""
+    return await datasette.render_template(
+        "_enrichment_progress.html",
+        {
+            "database": database,
+            "jobs": jobs,
+            "enrichments": await get_enrichments(datasette),
+        },
+        request=request,
     )
 
 
@@ -101,6 +170,29 @@ async def list_jobs_view(datasette, request):
     if table:
         where.append("table_name = :table_name")
         params["table_name"] = table
+        if "_progress" in request.args:
+            await datasette.ensure_permission(
+                action="view-table",
+                actor=request.actor,
+                resource=TableResource(database, table),
+            )
+            try:
+                cursors = {}
+                for item in request.args["_progress"].split(","):
+                    job_id, seq = map(int, item.split(":"))
+                    if not (0 < job_id < 2**63 and seq >= 0):
+                        raise ValueError
+                    cursors[job_id] = seq
+                if len(cursors) > 100:
+                    raise ValueError
+            except ValueError:
+                return Response("Invalid progress cursor", status=400)
+            if not await db.table_exists("_enrichment_jobs"):
+                raise NotFound("Job not found")
+            return Response.html(
+                await table_progress(datasette, request, database, table, cursors),
+                headers={"Cache-Control": "no-store"},
+            )
     sql = """
         select id, enrichment, table_name, status, started_at, row_count, done_count, error_count
         from _enrichment_jobs where {} order by id desc

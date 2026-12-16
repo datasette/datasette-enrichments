@@ -471,3 +471,116 @@ dialog.enrichment-dialog {
     flex-basis: 100%;
   }
 }
+
+.enrichment-activity[hidden],
+.enrichment-activity[open] .show-log,
+.enrichment-activity:not([open]) .hide-log {
+  display: none;
+}
+
+.enrichment-activity {
+  margin-top: 8px;
+}
+
+.enrichment-history summary {
+  color: #354d70;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.enrichment-activity summary {
+  width: fit-content;
+  color: #1a56db;
+  font-size: 0.82rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.enrichment-activity summary:hover {
+  text-decoration: underline;
+}
+
+.enrichment-activity[open] {
+  overflow: clip;
+  overflow-clip-margin: 3px;
+}
+
+.enrichment-activity[open] summary {
+  margin-bottom: 6px;
+}
+
+.enrichment-activity .activity-lines,
+.enrichment-history .activity-lines {
+  --line-height: 1.45rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  color: #223553;
+  font:
+    0.82rem/var(--line-height) ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    monospace;
+}
+
+.activity-lines {
+  display: grid;
+  grid-template-columns: fit-content(32%) minmax(0, 1fr);
+  column-gap: 10px;
+  align-content: start;
+}
+
+.activity-lines li {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  margin: 0;
+  padding: 0;
+}
+
+.activity-key {
+  color: #526585;
+  font-variant-numeric: tabular-nums;
+}
+
+.activity-error .activity-message {
+  color: #aa2921;
+}
+
+.enrichment-activity .activity-lines span {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+
+.enrichment-panel:has([data-status="running"]) .activity-lines {
+  min-height: calc(var(--line-height) * 4);
+}
+
+.enrichment-activity .activity-lines li:nth-last-child(4) {
+  opacity: 0.8;
+}
+
+.enrichment-history {
+  margin: 14px 0;
+}
+
+.enrichment-history summary {
+  cursor: pointer;
+}
+
+.enrichment-history summary span {
+  margin-left: 5px;
+  font-weight: 400;
+  color: #536276;
+}
+
+.enrichment-history .activity-lines {
+  margin-top: 8px;
+  padding: 8px 10px;
+  background: #f5f9ff;
+  border-radius: 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  max-height: min(30vh, 16rem);
+}

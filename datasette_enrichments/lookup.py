@@ -50,6 +50,13 @@ async def validate_lookup(db, table, config):
     return pk, True
 
 
+def _activity_value(value):
+    if isinstance(value, bytes):
+        return f"({len(value):,} B)"
+    text = str(value)
+    return text if len(text) <= 60 else text[:59] + "…"
+
+
 async def lookup_matches(db, config, keys):
     """Return up to two matching primary keys per input value. Two means ambiguous."""
     if not keys:
@@ -146,15 +153,21 @@ class Lookup(Enrichment):
             f"references {escape_sqlite(other)}({escape_sqlite(pk)})"
         )
 
-    async def enrich_batch(self, db, table, rows, pks, config, job_id):
+    async def enrich_batch(self, db, table, rows, pks, config, job_id, activity=None):
         source = config["source_column"]
         output = config["output_column"]
-        pending = [
-            row for row in rows if row[source] is not None and row.get(output) is None
-        ]
-        matches = await lookup_matches(db, config, [row[source] for row in pending])
-        updates, missing, ambiguous, unkeyed = [], [], [], []
-        for row, found in zip(pending, matches):
+        pending, messages = {}, {}
+        for i, row in enumerate(rows):
+            if row.get(output) is not None:
+                messages[i] = f"Skipped · {output} already set"
+            elif row[source] is None:
+                messages[i] = f"Skipped · {source} is NULL"
+            else:
+                pending[i] = row[source]
+        matches = await lookup_matches(db, config, pending.values())
+        updates, missing, ambiguous, unkeyed = {}, [], [], []
+        for i, found in zip(pending, matches):
+            row = rows[i]
             if any(row[pk] is None for pk in pks):
                 unkeyed.append(row)
             elif not found:
@@ -162,19 +175,37 @@ class Lookup(Enrichment):
             elif len(found) > 1:
                 ambiguous.append(row)
             else:
-                updates.append(
-                    [found[0], decode_write_json_cell(row[source])]
-                    + [decode_write_json_cell(row[pk]) for pk in pks]
-                )
+                updates[i] = [found[0], decode_write_json_cell(row[source])] + [
+                    decode_write_json_cell(row[pk]) for pk in pks
+                ]
         if updates:
             # Guard against source edits and filled destinations since the read.
             where = " and ".join(f"{escape_sqlite(pk)} = ?" for pk in pks)
             target = escape_sqlite(output)
-            await db.execute_write_many(
+            sql = (
                 f"update main.{escape_sqlite(table)} set {target} = ? "
-                f"where {target} is null and {escape_sqlite(source)} = ? and {where}",
-                updates,
+                f"where {target} is null and {escape_sqlite(source)} = ? and {where}"
             )
+            if activity is None:
+                await db.execute_write_many(sql, updates.values())
+            else:
+                # Get each guarded UPDATE's outcome in one write transaction.
+                def apply(conn):
+                    return [
+                        conn.execute(sql, params).rowcount
+                        for params in updates.values()
+                    ]
+
+                other = config["lookup_table"]
+                (pk,) = await db.primary_keys(other)
+                changed = await db.execute_write_fn(apply)
+                for i, count in zip(updates, changed):
+                    key, value = updates[i][:2]
+                    messages[i] = (
+                        f"{_activity_value(value)} → {other}.{pk} {_activity_value(key)}"
+                        if count
+                        else "Skipped · row changed"
+                    )
         lookup = f"{config['lookup_table']}.{config['lookup_column']}"
         successes = len(rows)
         for errors, reason in (
@@ -185,4 +216,8 @@ class Lookup(Enrichment):
             if errors:
                 await self.log_error(db, job_id, pks_for_rows(errors, pks), reason)
                 successes -= len(errors)
+        if activity is not None:
+            for i, row in enumerate(rows):
+                if i in messages:
+                    activity(row, messages[i])
         return successes

@@ -69,6 +69,61 @@ function bindOptions(form, options) {
   update();
 }
 
+// Network updates arrive in bursts. Each log has just four visible lines
+// and at most one refresh of queued activity.
+function activityLog(panel) {
+  const log = panel.querySelector(".enrichment-activity");
+  const lines = log.querySelector("ol");
+  const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+  let pending = [];
+  let timer;
+
+  function advance() {
+    clearTimeout(timer);
+    if (!pending.length || !panel.isConnected) return;
+    const animate = log.open && !reducedMotion.matches && !document.hidden;
+    const incoming = pending.splice(0, animate ? 1 : pending.length);
+    lines.append(...incoming);
+    while (lines.childElementCount > 4) lines.firstElementChild.remove();
+    if (animate) {
+      lines.animate(
+        [
+          { transform: "translateY(var(--line-height))" },
+          { transform: "none" },
+        ],
+        { duration: 135, easing: "ease-out" },
+      );
+    }
+    if (pending.length) timer = setTimeout(advance, 160);
+  }
+
+  log.addEventListener("toggle", () => {
+    if (!log.open) advance();
+  });
+  return (fresh) => {
+    const next = fresh.querySelector(".enrichment-activity");
+    if (!next) {
+      log.remove();
+      return;
+    }
+    // Keep the user's choice across polls. A completed job arrives closed
+    // with its last four rows, even if it finished before the first poll.
+    if (!next.open) {
+      log.open = false;
+      pending = [];
+      lines.replaceChildren();
+    }
+    log.dataset.through = next.dataset.through;
+    if (!next.hidden) {
+      log.hidden = false;
+      pending = [...pending, ...next.querySelectorAll("li")].slice(-10);
+    }
+    advance();
+  };
+}
+
+const activityLogs = new WeakMap();
+
 // Refresh only the status of active jobs, keeping the user's scroll position
 // and focus on the list link or job controls.
 function watchJobs(container, url, signal) {
@@ -79,8 +134,28 @@ function watchJobs(container, url, signal) {
   setTimeout(
     async () => {
       if (signal?.aborted || !container.isConnected) return;
+      if (document.hidden) {
+        watchJobs(container, url, signal);
+        return;
+      }
       try {
-        const response = await fetch(url, { headers, signal });
+        const poll = new URL(url);
+        if (container.matches(".enrichment-progress")) {
+          const cursors = Array.from(active, (badge) => {
+            const job = badge.closest("[data-job-id]");
+            return (
+              job.dataset.jobId + ":" + job.nextElementSibling.dataset.through
+            );
+          });
+          poll.searchParams.set("_progress", cursors.join(","));
+        } else if (container.querySelector(".enrichment-job-detail")) {
+          poll.searchParams.set("_status", active[0].dataset.status);
+          const last = container.querySelector(
+            ".enrichment-history li:last-child",
+          );
+          if (last) poll.searchParams.set("_after", last.dataset.seq);
+        }
+        const response = await fetch(poll, { headers, signal });
         if (!response.ok) return;
         const page = new DOMParser().parseFromString(
           await response.text(),
@@ -93,10 +168,22 @@ function watchJobs(container, url, signal) {
             `[data-job-id="${job.dataset.jobId}"]`,
           );
           if (!fresh) continue;
+          const panel = job.closest(".enrichment-panel");
+          if (panel)
+            activityLogs.get(panel)(fresh.closest(".enrichment-panel"));
           const sameStatus =
             badge.dataset.status ===
             fresh.querySelector("[data-status]").dataset.status;
           if (sameStatus && job.closest(".enrichment-job-detail")) {
+            const history = job.querySelector(".enrichment-history ol");
+            const incoming = fresh.querySelector(".enrichment-history");
+            if (incoming && !history) {
+              job.querySelector(".enrichment-job-facts").before(incoming);
+            } else if (incoming) {
+              history.append(...incoming.querySelectorAll("li"));
+              while (history.childElementCount > 120)
+                history.firstElementChild.remove();
+            }
             // Keep the action buttons in place. The cursor and counts come
             // from the same snapshot, including the first saved cursor.
             for (const selector of [
@@ -108,13 +195,18 @@ function watchJobs(container, url, signal) {
                 .replaceWith(fresh.querySelector(selector));
             }
           } else {
+            const history = fresh.querySelector(".enrichment-history");
+            if (history && job.querySelector(".enrichment-history[open]"))
+              history.open = true;
             job.replaceChildren(...fresh.childNodes);
           }
         }
         watchJobs(container, url, signal);
       } catch (error) {
-        if (!signal?.aborted)
+        if (!signal?.aborted) {
           console.warn("Could not refresh enrichment jobs", error);
+          watchJobs(container, url, signal);
+        }
       }
     },
     container.querySelector('[data-status="running"]') ? 1500 : 4000,
@@ -316,6 +408,12 @@ const progress = document.querySelector(".enrichment-progress");
 // Keep top_table as the fallback for templates without the standard toolbar.
 if (progress) document.querySelector(".table-tools")?.after(progress);
 if (progress && jobs) {
+  for (const badge of progress.querySelectorAll(
+    '[data-status="running"], [data-status="pending"], [data-status="paused"]',
+  )) {
+    const panel = badge.closest(".enrichment-panel");
+    activityLogs.set(panel, activityLog(panel));
+  }
   if (window.DatasetteModal) {
     for (const link of progress.querySelectorAll(
       ".enrichment-panel-heading a",

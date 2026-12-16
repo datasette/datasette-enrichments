@@ -7,6 +7,7 @@ from datasette.resources import DatabaseResource
 from datasette.utils import async_call_with_supported_arguments, tilde_encode
 from datasette_secrets import Secret, get_secret
 import json
+import logging
 import secrets
 import sys
 import time
@@ -15,6 +16,7 @@ import urllib
 from datasette.plugins import pm
 from markupsafe import Markup, escape
 from . import views
+from .activity import Activity, BatchActivity, CREATE_ACTIVITY_TABLE_SQL, current_batch
 from .preview import Preview as Preview
 from .preview import preview_view
 from wtforms import PasswordField
@@ -102,6 +104,7 @@ async def ensure_tables(db):
     await db.execute_write(CREATE_JOB_TABLE_SQL)
     await db.execute_write(CREATE_PROGRESS_TABLE_SQL)
     await db.execute_write(CREATE_ERROR_TABLE_SQL)
+    await db.execute_write(CREATE_ACTIVITY_TABLE_SQL)
 
 
 async def set_job_status(
@@ -262,6 +265,14 @@ class Enrichment(ABC):
             (len(ids), job_id),
         )
         await record_progress(db, job_id, 0, len(ids))
+        batch = current_batch.get()
+        if batch is not None and batch.job_id == job_id:
+            batch.log_errors(ids)
+
+    @property
+    def activity(self):
+        """The current batch's activity(row, message) callback, if running."""
+        return current_batch.get()
 
     async def get_config_form(self, datasette: "Datasette", db: "Database", table: str):
         return None
@@ -342,6 +353,7 @@ class Enrichment(ABC):
         config: dict,
         job_id: int,
         actor_id: str = None,
+        activity: Callable[[dict, str], None] | None = None,
     ) -> Optional[int]:
         raise NotImplementedError
 
@@ -425,6 +437,31 @@ class Enrichment(ABC):
 
         async def run_enrichment():
             next_cursor = job["next_cursor"]
+            done = job["done_count"] or 0
+            # A job queued before the activity table existed can be resumed.
+            if not await db.table_exists("_enrichment_activity"):
+                await db.execute_write(CREATE_ACTIVITY_TABLE_SQL)
+            saved = (
+                await db.execute(
+                    "select data from _enrichment_activity where job_id = ?", (job_id,)
+                )
+            ).first()
+            activity = Activity(saved[0] if saved else None)
+
+            def checkpoint(conn):
+                # Commit the activity sample with the cursor it describes.
+                activity.save(conn, job_id)
+                if next_cursor:
+                    conn.execute(
+                        "update _enrichment_jobs set next_cursor = ?, done_count = ? where id = ?",
+                        (next_cursor, done, job_id),
+                    )
+                else:
+                    conn.execute(
+                        """update _enrichment_jobs set finished_at = datetime('now'),
+                           status = 'finished', done_count = ? where id = ?""",
+                        (done, job_id),
+                    )
 
             # Set state to running
             await db.execute_write(
@@ -443,7 +480,7 @@ class Enrichment(ABC):
                     )
                 ).first()
                 if not job_row or job_row[0] != "running":
-                    break
+                    return
                 # Get next batch
                 table_path = datasette.urls.table(
                     job["database_name"], job["table_name"], format="json"
@@ -455,11 +492,16 @@ class Enrichment(ABC):
                 response = await datasette.client.get(
                     table_path + "?" + qs, skip_permission_checks=True
                 )
-                rows = response.json()["rows"]
+                data = response.json()
+                rows = data["rows"]
                 if not rows:
+                    next_cursor = None
                     break
+                next_cursor = data["next"]
                 # Enrich batch
-                pks = await db.primary_keys(job["table_name"])
+                pks = await db.primary_keys(job["table_name"]) or ["rowid"]
+                batch = BatchActivity(job_id, rows, pks)
+                token = current_batch.set(batch)
                 try:
                     success_count = await async_call_with_supported_arguments(
                         self.enrich_batch,
@@ -467,10 +509,11 @@ class Enrichment(ABC):
                         db=db,
                         table=job["table_name"],
                         rows=rows,
-                        pks=pks or ["rowid"],
+                        pks=pks,
                         config=json.loads(job["config"]),
                         job_id=job_id,
                         actor_id=job["actor_id"],
+                        activity=batch,
                     )
                     if success_count is None:
                         success_count = len(rows)
@@ -483,41 +526,31 @@ class Enrichment(ABC):
                     return
                 except Exception as ex:
                     await self.log_error(db, job_id, pks_for_rows(rows, pks), str(ex))
-                # Update next_cursor
-                next_cursor = response.json()["next"]
-                if next_cursor:
-                    await db.execute_write(
-                        """
-                        update _enrichment_jobs
-                        set
-                            next_cursor = ?,
-                            done_count = done_count + ?
-                        where id = ?
-                        """,
-                        (next_cursor, len(rows), job["id"]),
+                finally:
+                    current_batch.reset(token)
+
+                try:
+                    await batch.finish(db, job["table_name"], activity, done)
+                except Exception:
+                    # A read-back failure must never retry a successful write.
+                    logging.getLogger(__name__).exception(
+                        "Could not compare enrichment rows"
                     )
-                else:
-                    # Mark complete
-                    await db.execute_write(
-                        """
-                        update _enrichment_jobs
-                        set
-                            finished_at = datetime('now'),
-                            status = 'finished',
-                            done_count = done_count + ?
-                        where id = ?
-                        """,
-                        (len(rows), job["id"]),
-                    )
-                    await async_call_with_supported_arguments(
-                        self.finalize,
-                        datasette=datasette,
-                        db=db,
-                        table=job["table_name"],
-                        config=json.loads(job["config"]),
-                    )
-                    await mark_job_complete(datasette, job["id"], job["database_name"])
+                done += len(batch.before)
+                if not next_cursor:
                     break
+                await db.execute_write_fn(checkpoint)
+
+            # Includes a filter which selected no rows, or became empty.
+            await db.execute_write_fn(checkpoint)
+            await async_call_with_supported_arguments(
+                self.finalize,
+                datasette=datasette,
+                db=db,
+                table=job["table_name"],
+                config=json.loads(job["config"]),
+            )
+            await mark_job_complete(datasette, job["id"], job["database_name"])
 
         loop.create_task(run_enrichment())
 
@@ -740,31 +773,9 @@ def top_table(datasette, request, database, table):
 
         # Keep the job we just started visible even if it finished before
         # the redirect, as well as any other active jobs on this table.
-        jobs = (
-            await db.execute(
-                """
-                select id, enrichment, status, done_count, row_count, error_count
-                from _enrichment_jobs
-                where database_name = ? and table_name = ?
-                and (status in ('pending', 'running', 'paused') or id = ?)
-                order by id desc
-                """,
-                (database, table, request.args.get("_enrichment_job")),
-            )
-        ).rows
-        if not jobs:
-            return
-        return Markup(
-            await datasette.render_template(
-                "_enrichment_progress.html",
-                {
-                    "database": database,
-                    "jobs": jobs,
-                    "enrichments": await get_enrichments(datasette),
-                },
-                request=request,
-            )
-        )
+        html = await views.table_progress(datasette, request, database, table)
+        if html:
+            return Markup(html)
 
     return inner
 
@@ -790,7 +801,6 @@ async def _restart_running_jobs_task(datasette):
             SELECT * FROM _enrichment_jobs
             WHERE status = 'running'
             """)).rows
-
         # Grab all known enrichments
         all_enrichments = await get_enrichments(datasette)
 

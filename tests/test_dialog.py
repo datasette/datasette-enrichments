@@ -188,9 +188,11 @@ async def test_live_job_cursor(page, datasette):
         await queue.put(str(n))
         await expect(cursor).to_have_text(str(n))
         await expect(dialog).to_contain_text(f"{n} of 50 rows processed")
+        await expect(dialog.locator(".enrichment-history li")).to_have_count(n)
     for n in range(3, 51):
         await queue.put(str(n))
     await expect(dialog).to_contain_text("50 of 50 rows processed")
+    await expect(dialog.locator(".enrichment-history li")).to_have_count(50)
     await expect(cursor).to_have_count(0)
     await expect(panel).to_contain_text("Finished")
 

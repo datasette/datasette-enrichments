@@ -3,6 +3,7 @@ import json
 import pytest
 from datasette.app import Datasette
 
+from datasette_enrichments import ensure_tables
 from datasette_enrichments.lookup import Lookup, lookup_matches, validate_lookup
 from datasette_enrichments.utils import wait_for_job
 
@@ -109,6 +110,58 @@ async def test_lookup_existing_implicit_fk_and_rowid(datasette):
     assert conn.execute(
         "select error_count from _enrichment_jobs where id = ?", (job_id,)
     ).fetchone() == (0,)
+
+
+async def test_lookup_activity_reports_applied_updates_and_skips(datasette):
+    db = datasette.get_database("data")
+    await ensure_tables(db)
+    await db.execute_write_script("""
+        insert into _enrichment_jobs (id, error_count) values (1, 0);
+        create table countries (code integer primary key, name text);
+        insert into countries values (74, 'France'), (80, 'Congo'), (81, 'Congo');
+        create table orders (id integer primary key, country text, country_id integer references countries(code));
+        insert into orders values
+            (1, 'France', null), (2, 'France', 74), (3, null, null),
+            (4, 'Unknown', null), (5, 'Congo', null), (6, 'France', null);
+    """)
+    rows = [dict(row) for row in await db.execute("select * from orders order by id")]
+    # An edit after the batch was read must not be reported as a successful match.
+    await db.execute_write("update orders set country = 'Italy' where id = 6")
+    config = {
+        "source_column": "country",
+        "lookup_table": "countries",
+        "lookup_column": "name",
+        "output_column": "country_id",
+    }
+    events = []
+    count = await Lookup().enrich_batch(
+        db,
+        "orders",
+        rows,
+        ["id"],
+        config,
+        job_id=1,
+        activity=lambda row, message: events.append((row["id"], message)),
+    )
+    assert count == 4
+    assert events == [
+        (1, "France → countries.code 74"),
+        (2, "Skipped · country_id already set"),
+        (3, "Skipped · country is NULL"),
+        (6, "Skipped · row changed"),
+    ]
+    assert [
+        r[0] for r in await db.execute("select country_id from orders order by id")
+    ] == [
+        74,
+        74,
+        None,
+        None,
+        None,
+        None,
+    ]
+    errors = await db.execute("select row_pks from _enrichment_errors where job_id = 1")
+    assert sorted(json.loads(row[0]) for row in errors) == [[4], [5]]
 
 
 async def test_lookup_validation(datasette):

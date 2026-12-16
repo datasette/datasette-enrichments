@@ -12,6 +12,15 @@
         {{ ui.status(job) }}
         {{ ui.rows(job, detail=true) }}
       </div>
+      {% set active = job.status in ("pending", "running", "paused") %}
+      {% if active or job.recent %}
+      <details class="enrichment-activity" data-through="{{ job.done_count or 0 }}"{% if active %} open{% endif %}{% if not job.recent %} hidden{% endif %}>
+        <summary><span class="show-log">Show log</span><span class="hide-log">Hide log</span></summary>
+        <ol class="activity-lines" aria-label="Recent row activity" aria-live="off">
+          {{ ui.activity_lines(job.recent) }}
+        </ol>
+      </details>
+      {% endif %}
     </div>
   {% endfor %}
 </section>

@@ -94,6 +94,7 @@ async def enrich_batch(
     config: dict,
     job_id: int,
     actor_id: str = None,
+    activity=None,
 ) -> Optional[int]:
     # Enrichment logic goes here
 ```
@@ -115,10 +116,28 @@ The parameters available to `enrich_batch()` are as follows:
 - `config` is a dictionary of configuration options that the user set for the enrichment, using the configuration form (if one was provided).
 - `job_id` is a unique integer ID for the current job. This can be used to log additional information about the enrichment execution.
 - `actor_id` is the ID of the actor (user) who initiated the enrichment, or `None` if no actor was authenticated. This can be used to implement per-actor budget checks.
+- `activity` is a synchronous callback that accepts an input row and a short description of what happened to it.
 
 Your method can optionally return an integer count of the number of rows that were successfully processed. You should do this if you are using the `.log_error()` method described below to track errors - that way the progress bar will be updated with the correct number of rows processed.
 
 If you do not return a count, the system will assume that a call to `enrich_batch()` which did not raise an exception processed all of the rows that were passed to it.
+
+#### Reporting row activity
+
+For updates to the source table, Datasette Enrichments compares selected input rows with a single read by primary key after each batch. This reports changed column names without copying the values into the log. The comparison sees the final state of the source row, including changes from triggers or concurrent edits. It cannot detect writes to other tables or a value rewritten with the same value.
+
+For a more useful description, call `activity(row, message)` with the original row dictionary after the write succeeds. For example, an enrichment that creates related rows could report how many it created.
+
+```python
+async def enrich_batch(self, db, rows, activity):
+    for row in rows:
+        count = await self.save_tags(db, row)
+        activity(row, f"Wrote {count} tags")
+```
+
+The same callback is available as `self.activity` during the batch. The last message for a row wins. Errors recorded with `self.log_error()` take precedence. Rows without a message use the automatic comparison.
+
+The log includes the primary key automatically. Use plain text and omit secrets and sensitive values. Messages are shortened to 160 characters and stored in the source database in `_enrichment_activity`. The runner keeps a bounded sample and saves it in the same transaction as the job cursor. Calling `activity()` does not issue a database query or send a browser update.
 
 #### Pausing or cancelling the run
 
