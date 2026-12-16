@@ -539,6 +539,25 @@ def register_routes():
 
 
 @hookimpl
+def extra_js_urls(datasette, view_name):
+    if view_name not in ("table", "row"):
+        return []
+    return [
+        {
+            "url": datasette.urls.static_plugins("datasette-enrichments", "dialog.js"),
+            "module": True,
+        }
+    ]
+
+
+@hookimpl
+def extra_css_urls(datasette, view_name):
+    if view_name not in ("table", "row"):
+        return []
+    return [datasette.urls.static_plugins("datasette-enrichments", "dialog.css")]
+
+
+@hookimpl
 def table_actions(datasette, actor, database, table, request):
     async def inner():
         if await datasette.allowed(

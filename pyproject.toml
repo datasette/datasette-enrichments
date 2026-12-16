@@ -46,4 +46,4 @@ where = ["."]
 include = ["datasette_enrichments"]
 
 [tool.setuptools.package-data]
-datasette_enrichments = ["templates/*"]
+datasette_enrichments = ["templates/*", "static/*"]

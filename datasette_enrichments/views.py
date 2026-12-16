@@ -114,6 +114,47 @@ async def list_jobs_view(datasette, request):
     )
 
 
+# A job covers all filtered rows, independently of the current table page.
+PAGE_OPTIONS = (
+    "_sort",
+    "_sort_desc",
+    "_next",
+    "_size",
+    "_enrichment",
+    "_enrichment_job",
+)
+
+
+def enrichment_filters(request):
+    return [
+        (key, value)
+        for key, value in urllib.parse.parse_qsl(
+            request.query_string, keep_blank_values=True
+        )
+        if key not in PAGE_OPTIONS
+    ]
+
+
+async def filtered_rows(datasette, database, table, request):
+    params = enrichment_filters(request)
+    params.extend(
+        [
+            ("_extra", "human_description_en"),
+            ("_extra", "count"),
+            ("_extra", "columns"),
+            ("_shape", "objects"),
+        ]
+    )
+    url = (
+        datasette.urls.table(database, table, format="json")
+        + "?"
+        + urllib.parse.urlencode(params)
+    )
+    response = await datasette.client.get(url, skip_permission_checks=True)
+    response.raise_for_status()
+    return response.json()
+
+
 async def enrichment_view(datasette, request):
     from . import get_enrichments
 
@@ -128,48 +169,26 @@ async def enrichment_view(datasette, request):
     if enrichment is None:
         raise NotFound("Enrichment not found")
 
-    query_string = request.query_string
-    # Parse query string
-    bits = urllib.parse.parse_qsl(query_string)
-    # Remove _sort
-    bits = [bit for bit in bits if bit[0] != "_sort"]
-    # Add extras
-    bits.extend(
-        [
-            ("_extra", "human_description_en"),
-            ("_extra", "count"),
-            ("_extra", "columns"),
-            # This one makes it work for Datasette < 1.0:
-            ("_shape", "objects"),
-        ]
-    )
-    # re-encode
-    query_string = urllib.parse.urlencode(bits)
-    filtered_data = (
-        await datasette.client.get(
-            datasette.urls.table(database, table, format="json") + "?" + query_string,
-            skip_permission_checks=True,
-        )
-    ).json()
-    if "count" not in filtered_data:
-        # Fix for Datasette < 1.0
-        filtered_data["count"] = filtered_data["filtered_table_rows_count"]
-
-    # If an enrichment is selected, use that UI
-
-    if request.method == "POST":
-        return await enrich_data_post(datasette, request, enrichment, filtered_data)
-
+    filtered_data = await filtered_rows(datasette, database, table, request)
     form_class = await async_call_with_supported_arguments(
         enrichment._get_config_form,
         datasette=datasette,
         db=datasette.get_database(database),
         table=table,
     )
-    if form_class:
-        form = form_class()
-    else:
-        form = None
+    post_vars = None
+    if request.method == "POST":
+        # Preserve repeated names from multi-selects and checkbox lists.
+        body = await request.post_body()
+        post_vars = MultiParams(
+            urllib.parse.parse_qs(body.decode("utf-8"), keep_blank_values=True)
+        )
+
+    form = form_class(post_vars) if form_class else None
+    if request.method == "POST" and (form is None or form.validate()):
+        return await enrich_data_post(
+            datasette, request, enrichment, filtered_data, form
+        )
 
     return Response.html(
         await datasette.render_template(
@@ -177,12 +196,14 @@ async def enrichment_view(datasette, request):
             {
                 "database": database,
                 "table": table,
+                "dialog": request.headers.get("x-enrichment-dialog") == "1",
                 "filtered_data": filtered_data,
                 "enrichment": enrichment,
                 "enrichment_form": form,
             },
             request=request,
-        )
+        ),
+        headers={"Vary": "X-Enrichment-Dialog"},
     )
 
 
@@ -195,29 +216,7 @@ async def enrichment_picker(datasette, request):
     await check_permissions(datasette, request, database)
 
     enrichments = await get_enrichments(datasette)
-
-    query_string = request.query_string
-    # Parse query string
-    bits = urllib.parse.parse_qsl(query_string)
-    # Remove _sort
-    bits = [bit for bit in bits if bit[0] != "_sort"]
-    # Add extras
-    bits.extend(
-        [("_extra", "human_description_en"), ("_extra", "count"), ("_extra", "columns")]
-    )
-    # re-encode
-    query_string = urllib.parse.urlencode(bits)
-    url = datasette.urls.table(database, table, format="json") + "?" + query_string
-    response = await datasette.client.get(url, skip_permission_checks=True)
-    if response.status_code != 200:
-        return Response.text(
-            "Error fetching data from {}: {}".format(url, response.text),
-            status=500,
-        )
-    filtered_data = response.json()
-    if "count" not in filtered_data:
-        # Fix for Datasette < 1.0
-        filtered_data["count"] = filtered_data["filtered_table_rows_count"]
+    filtered_data = await filtered_rows(datasette, database, table, request)
 
     enrichments_and_paths = []
     for enrichment in enrichments.values():
@@ -231,7 +230,7 @@ async def enrichment_picker(datasette, request):
                         enrichment.slug,
                         request.query_string,
                     ),
-                    remove="_sort",
+                    remove=PAGE_OPTIONS,
                 ),
             }
         )
@@ -242,58 +241,20 @@ async def enrichment_picker(datasette, request):
             {
                 "database": database,
                 "table": table,
+                "dialog": request.headers.get("x-enrichment-dialog") == "1",
                 "filtered_data": filtered_data,
                 "enrichments_and_paths": enrichments_and_paths,
             },
             request=request,
-        )
+        ),
+        headers={"Vary": "X-Enrichment-Dialog"},
     )
 
 
-COLUMN_PREFIX = "column."
-
-
-async def enrich_data_post(datasette, request, enrichment, filtered_data):
-    database = request.url_vars["database"]
-    await check_permissions(datasette, request, database)
-
-    db = datasette.get_database(database)
+async def enrich_data_post(datasette, request, enrichment, filtered_data, form):
+    db = datasette.get_database(request.url_vars["database"])
     table = tilde_decode(request.url_vars["table"])
-
-    # Enqueue the enrichment to be run
-    filters = []
-    for key in request.args:
-        if key not in ("_enrichment", "_sort", "_enrichment_job"):
-            for value in request.args.getlist(key):
-                filters.append((key, value))
-    filter_querystring = urllib.parse.urlencode(filters)
-
-    # Roll our own form parsing because .post_vars() eliminates duplicate names
-    body = await request.post_body()
-    post_vars = MultiParams(urllib.parse.parse_qs(body.decode("utf-8")))
-
-    form_class = await async_call_with_supported_arguments(
-        enrichment._get_config_form, datasette=datasette, db=db, table=table
-    )
-    if form_class:
-        form = form_class(post_vars)
-    else:
-        form = None
-
-    if form and not form.validate():
-        return Response.html(
-            await datasette.render_template(
-                ["enrichment-{}.html".format(enrichment.slug), "enrichment.html"],
-                {
-                    "database": database,
-                    "table": table,
-                    "filtered_data": filtered_data,
-                    "enrichment": enrichment,
-                    "enrichment_form": form,
-                },
-                request=request,
-            )
-        )
+    filter_querystring = urllib.parse.urlencode(enrichment_filters(request))
 
     config = {}
     if form:
@@ -323,9 +284,18 @@ async def enrich_data_post(datasette, request, enrichment, filtered_data):
         ),
         datasette.INFO,
     )
-    return Response.redirect(
-        datasette.urls.table(db.name, table) + "?_enrichment_job={}".format(job_id)
-    )
+    table_url = datasette.urls.table(db.name, table)
+    if request.headers.get("x-enrichment-dialog") == "1":
+        # Let the browser follow the redirect so fetch doesn't consume the message.
+        return Response.json(
+            {
+                "redirect": datasette.urls.modify(
+                    table_url,
+                    add=enrichment_filters(request) + [("_enrichment_job", job_id)],
+                )
+            }
+        )
+    return Response.redirect(table_url + "?_enrichment_job={}".format(job_id))
 
 
 async def job_progress_view(datasette, request):

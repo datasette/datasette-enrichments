@@ -1,4 +1,4 @@
-{% extends "base.html" %}
+{% extends "enrichment_dialog.html" if dialog else "base.html" %}
 
 {% block crumbs %}
 {{ crumbs.nav(request=request, database=database, table=table) }}
@@ -46,17 +46,19 @@
 
 {% block content %}
 
+{% if not dialog %}
 <h1>Enrich data in {{ table }}</h1>
 
 <p>{{ "{:,}".format(filtered_data.count) }} row{% if filtered_data.count != 1 %}s{% endif %} selected
 {{ filtered_data.human_description_en }}</p>
+{% endif %}
 
 <h2>{{ enrichment.name }}</h2>
 <p>{{ enrichment.description }}</p>
 
 {% block above_form %}{% endblock %}
 
-<form class="core" action="{{ request.full_path }}" method="POST">
+<form {% if dialog %}id="enrichment-form"{% else %}class="core"{% endif %} action="{{ request.full_path }}" method="POST">
   {% if enrichment_form %}
     <div class="config-form">
       {% for field in enrichment_form %}
@@ -66,22 +68,22 @@
         <div class="field{% if field.errors %} errors{% endif %}">
           {{ field }}
           {% if field.errors %}
-            <ul class="errors">
+            <ul class="errors" role="alert">
               {% for error in field.errors %}
                 <li>{{ error }}</li>
               {% endfor %}
             </ul>
           {% endif %}
           {% if field.description %}
-            <p style="font-size: 0.8em">{{ field.description }}</p>
+            <p{% if not dialog %} style="font-size: 0.8em"{% endif %}>{{ field.description }}</p>
           {% endif %}
         </div>
       {% endfor %}
     </div>
   {% endif %}
-  <p>
-    <input type="submit" value="Enrich data">
-    </p>
+  {% if not dialog %}
+    <p><input type="submit" value="Enrich data"></p>
+  {% endif %}
 </form>
 
 {% block below_form %}{% endblock %}

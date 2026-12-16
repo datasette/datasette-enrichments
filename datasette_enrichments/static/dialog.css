@@ -1,0 +1,162 @@
+dialog.enrichment-dialog {
+  width: min(600px, calc(100vw - 32px));
+  color: var(--ink);
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.enrichment-dialog .modal-header datasette-copy-button {
+  margin-left: auto;
+}
+
+.enrichment-dialog .modal-body {
+  line-height: 1.45;
+}
+
+.enrichment-dialog .modal-body h2 {
+  font-size: 1rem;
+  font-weight: 600;
+  margin: 0 0 4px;
+}
+
+.enrichment-dialog .modal-body p {
+  margin: 0 0 14px;
+}
+
+.enrichment-dialog .enrichment-scope {
+  color: #505b6b;
+  font-size: 0.85rem;
+}
+
+.enrichment-dialog .enrichment-scope strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.enrichment-dialog .enrichment-choices {
+  margin-top: 10px;
+  display: grid;
+  gap: 8px;
+}
+
+.enrichment-dialog .enrichment-choices a {
+  border: 1px solid var(--rule);
+  border-radius: 7px;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  padding: 12px 14px;
+  gap: 3px 14px;
+  color: var(--accent);
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.enrichment-dialog .enrichment-choices a::after {
+  content: "";
+  grid-column: 2;
+  grid-row: 1 / 3;
+  width: 7px;
+  height: 7px;
+  border: solid currentColor;
+  border-width: 1.5px 1.5px 0 0;
+  transform: rotate(45deg);
+}
+
+.enrichment-dialog .enrichment-choices a:is(:hover, :focus-visible) {
+  background: var(--paper);
+  border-color: var(--accent);
+}
+
+.enrichment-dialog .enrichment-choices span {
+  color: #505b6b;
+  font-size: 0.83rem;
+  font-weight: 400;
+}
+
+.enrichment-dialog .config-form {
+  display: grid;
+  gap: 6px;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.enrichment-dialog .label {
+  margin-top: 8px;
+  font-weight: 600;
+}
+
+.enrichment-dialog
+  .field
+  :is(input:not([type="radio"], [type="checkbox"]), textarea, select) {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid #bccde1;
+  border-radius: 5px;
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+}
+
+.enrichment-dialog .field textarea {
+  display: block;
+  min-height: 7em;
+  resize: vertical;
+  font:
+    0.85rem/1.45 ui-monospace,
+    monospace;
+}
+
+.enrichment-dialog .field :is(input, textarea, select):focus {
+  border-color: var(--accent);
+  outline: 3px solid rgba(26, 86, 219, 0.15);
+}
+
+.enrichment-dialog .field p {
+  font-size: 0.8rem;
+  margin: 5px 0 0;
+  color: #505b6b;
+}
+
+.enrichment-dialog .field ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.enrichment-dialog .field ul:not(.errors) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15em), 1fr));
+  gap: 8px;
+  font:
+    0.83rem ui-monospace,
+    monospace;
+}
+
+.enrichment-dialog .field li {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.enrichment-dialog .field li :is(input, label) {
+  cursor: pointer;
+}
+
+.enrichment-dialog [role="alert"] {
+  color: #a12318;
+}
+
+.enrichment-dialog .enrichment-back {
+  margin-right: auto;
+}
+
+@media (max-width: 480px) {
+  .enrichment-dialog :is(.modal-header, .modal-body, .modal-footer) {
+    padding-inline: 14px;
+  }
+
+  .enrichment-dialog .modal-btn {
+    padding-inline: 12px;
+  }
+}
