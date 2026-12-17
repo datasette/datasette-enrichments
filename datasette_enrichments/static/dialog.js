@@ -5,7 +5,7 @@ const route = /^#enrich(?:\/([\w.-]+)(?:\?(.*))?)?$/;
 const jobsRoute = /^#enrichment-jobs(?:\/(\d+))?$/;
 const headers = { "X-Enrichment-Dialog": "1" };
 
-function bindOptions(form, options) {
+function bindOptions(form, options, signal) {
   // Only share editable fields. In particular, never populate or copy a
   // password, a hidden field, or the plugin's per-job secret.
   const fields = Array.from(form.elements).filter(
@@ -42,10 +42,18 @@ function bindOptions(form, options) {
   }
 
   // Only add options the user has set. Some defaults are long templates.
-  const prefix = location.hash.split("?")[0];
+  let currentHash = location.hash;
+  const prefix = currentHash.split("?")[0];
+  let timer;
   const update = () => {
+    clearTimeout(timer);
+    // A delayed edit must not overwrite Back, Forward or another dialog.
+    if (signal.aborted || location.hash !== currentHash) return;
     const hash = prefix + (options.size ? "?" + options : "");
-    if (location.hash !== hash) history.replaceState(history.state, "", hash);
+    if (currentHash !== hash) {
+      history.replaceState(history.state, "", hash);
+      currentHash = location.hash;
+    }
   };
   function edited(event) {
     if (!fields.includes(event.target)) return;
@@ -62,10 +70,20 @@ function bindOptions(form, options) {
     }
     // An explicitly cleared group overrides any pre-checked defaults.
     if (!options.has(name)) options.append(name, "");
-    update();
+    // Firefox records even replaced URLs in its history library. Wait for
+    // a pause in typing, but commit immediately on a field's change event.
+    if (event.type === "input") {
+      clearTimeout(timer);
+      timer = setTimeout(update, 600);
+    } else {
+      update();
+    }
   }
   form.addEventListener("input", edited);
   form.addEventListener("change", edited);
+  form.addEventListener("submit", update);
+  // Flush edits when focus moves to the address bar to copy the link.
+  window.addEventListener("blur", update, { signal });
   update();
 }
 
@@ -335,7 +353,7 @@ function setup(picker, jobs) {
       dialog.replaceChildren(...page.body.childNodes);
       const form = dialog.querySelector("#enrichment-form");
       if (form) {
-        bindOptions(form, new URLSearchParams(query));
+        bindOptions(form, new URLSearchParams(query), signal);
         // Run trusted enrichment template scripts after prefilling the form.
         // Module scope lets a plugin declare the same names on every open.
         for (const original of dialog.querySelectorAll("script:not([type])")) {

@@ -91,6 +91,32 @@ async def test_enrichment_history(page):
     await expect(page).to_have_url(table)
 
 
+async def test_typing_batches_fragment_updates(page):
+    await page.clock.install(time="2026-01-01T00:00:00Z")
+    url = TABLE + "?id=1#enrich/secretreplace?column=s"
+    await page.goto(url)
+    field = page.locator('#enrichment-form [name="string"]')
+    await field.focus()
+    await page.clock.pause_at("2026-01-01T00:01:00Z")
+
+    # Firefox logs even replaceState URLs, so history.length alone misses this.
+    await field.press_sequentially("first_match")
+    assert page.url == url
+    await page.clock.fast_forward(1000)
+    await expect(page).to_have_url(url + "&string=first_match")
+
+    await field.fill("second")
+    await field.blur()
+    assert page.url == url + "&string=second"
+
+    # Navigating while an edit is pending must leave the new link intact.
+    await field.fill("pending")
+    await page.goto(url + "&string=other")
+    await expect(field).to_have_value("other")
+    await page.clock.fast_forward(1000)
+    await expect(page).to_have_url(url + "&string=other")
+
+
 async def test_secret_not_loaded_from_link_or_shared(page, datasette, monkeypatch):
     monkeypatch.delenv("DATASETTE_SECRETS_STRING_SECRET", raising=False)
     url = TABLE + "#enrich/secretreplace?column=s&string=hello"
@@ -299,6 +325,7 @@ async def test_lookup_link_preview_and_run(page, datasette):
     await dialog.get_by_label("Matching column").select_option("name")
     await dialog.get_by_label("Foreign key column").fill("greeting_id")
     await expect(preview).to_contain_text("Add greeting_id referencing has_50_rows.id")
+    await page.wait_for_url("**&output_column=greeting_id")
     await page.reload()
     await expect(preview).to_contain_text("1 matched")
     assert "greeting_id" not in await db.table_columns("t")
